@@ -49,7 +49,8 @@ struct PhotoDetailView: View {
         let shown = photo.shownCount == 0
             ? "not shown yet"
             : "shown \(photo.shownCount) time\(photo.shownCount == 1 ? "" : "s")"
-        return "Added \(photo.createdDate.formatted(date: .abbreviated, time: .omitted)), \(shown)."
+        let by = photo.addedBy.map { " by \($0)" } ?? ""
+        return "Added \(photo.createdDate.formatted(date: .abbreviated, time: .omitted))\(by), \(shown)."
     }
 
     private func run(_ work: @escaping (PhotoframeAPI) async throws -> Void) {

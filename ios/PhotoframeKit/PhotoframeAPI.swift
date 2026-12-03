@@ -24,20 +24,25 @@ public struct ServerCredentials: Equatable, Sendable {
 
 public enum APIError: LocalizedError, Equatable {
     case unauthorized
+    /// Too many failed sign-ins from this network; `retryAfter` is seconds.
+    case tooManyAttempts(retryAfter: Int?)
     case server(String)
     case invalidResponse
 
     public var errorDescription: String? {
         switch self {
-        case .unauthorized: return "That password was not accepted."
+        case .unauthorized: return "That password or invite code was not accepted."
+        case .tooManyAttempts(let seconds):
+            let minutes = max(1, Int((Double(seconds ?? 900) / 60).rounded(.up)))
+            return "Too many attempts. Try again in \(minutes) minute\(minutes == 1 ? "" : "s")."
         case .server(let message): return message
         case .invalidResponse: return "The server sent something unexpected."
         }
     }
 }
 
-/// The same HTTP API the web page uses, with the same auth: the upload
-/// password as a bearer token.
+/// The same HTTP API the web page uses, with the same auth: the owner's
+/// password or a person's invite code as a bearer token.
 public struct PhotoframeAPI: Sendable {
     public let credentials: ServerCredentials
     private let session: URLSession
@@ -79,6 +84,31 @@ public struct PhotoframeAPI: Sendable {
         _ = try await send(request("POST", "/api/photos/\(photoID)/next"), as: OK.self)
     }
 
+    // MARK: People (owner only; a person gets a 403)
+
+    public func people() async throws -> [Person] {
+        try await send(request("GET", "/api/people"), as: PeopleList.self).people
+    }
+
+    /// Creates a person and returns their code, which is never shown again.
+    public func addPerson(name: String) async throws -> IssuedCode {
+        var req = request("POST", "/api/people")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONEncoder().encode(["name": name])
+        return try await send(req, as: IssuedCode.self)
+    }
+
+    /// A new code for the same person; the old one stops working. Also
+    /// re-enables a revoked person.
+    public func reissueCode(personID: String) async throws -> IssuedCode {
+        try await send(request("POST", "/api/people/\(personID)/reissue"), as: IssuedCode.self)
+    }
+
+    @discardableResult
+    public func revoke(personID: String) async throws -> Person {
+        try await send(request("POST", "/api/people/\(personID)/revoke"), as: PersonBody.self).person
+    }
+
     /// Previews need no password (they are protected by the 128-bit id).
     public func previewURL(photoID: String) -> URL {
         url("/api/photos/\(photoID)/preview")
@@ -87,6 +117,8 @@ public struct PhotoframeAPI: Sendable {
     // MARK: -
 
     private struct OK: Decodable {}
+    private struct PeopleList: Decodable { var people: [Person] }
+    private struct PersonBody: Decodable { var person: Person }
     private struct ErrorBody: Decodable { var error: String? }
 
     private func url(_ path: String) -> URL {
@@ -106,6 +138,10 @@ public struct PhotoframeAPI: Sendable {
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         if http.statusCode == 401 { throw APIError.unauthorized }
+        if http.statusCode == 429 {
+            let seconds = http.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) }
+            throw APIError.tooManyAttempts(retryAfter: seconds)
+        }
         guard (200..<300).contains(http.statusCode) else {
             let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
             throw APIError.server(message ?? "Request failed (\(http.statusCode))")

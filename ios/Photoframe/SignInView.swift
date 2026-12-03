@@ -17,14 +17,14 @@ struct SignInView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("server")
-                    SecureField("Password", text: $password)
+                    SecureField("Password or invite code", text: $password)
                         .textContentType(.password)
                         .focused($passwordFocused)
                         .submitLabel(.go)
                         .onSubmit(signIn)
                         .accessibilityIdentifier("password")
                 } footer: {
-                    Text("Enter the password to add pictures.")
+                    Text("Enter the password, or the invite code you were given, to add pictures.")
                 }
 
                 if let message = model.signInMessage {

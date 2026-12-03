@@ -59,7 +59,7 @@ final class ShareModel {
             editor = EditorModel(image: picture, viewSize: size, pipeline: pipeline)
             phase = .editing
         } catch APIError.unauthorized {
-            phase = .signedOut("Photoframe's saved password was not accepted. Open Photoframe and sign in again.")
+            phase = .signedOut("Photoframe's saved password or invite code was not accepted. Open Photoframe and sign in again.")
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -78,7 +78,7 @@ final class ShareModel {
                 try? await Task.sleep(for: .seconds(1.2))
                 finish(true)
             } catch APIError.unauthorized {
-                phase = .signedOut("Photoframe's saved password was not accepted. Open Photoframe and sign in again.")
+                phase = .signedOut("Photoframe's saved password or invite code was not accepted. Open Photoframe and sign in again.")
             } catch {
                 phase = .failed(error.localizedDescription)
             }

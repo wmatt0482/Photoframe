@@ -14,12 +14,24 @@ async function api(path, options = {}) {
     headers: { ...(options.headers ?? {}), Authorization: `Bearer ${password}` },
   });
   if (response.status === 401) {
-    showLogin('That password was not accepted.');
+    // Forget it so reloading the page does not keep sending a bad credential
+    // (each one counts towards the sign-in limit).
+    localStorage.removeItem(PASSWORD_KEY);
+    showLogin('That password or invite code was not accepted.');
+    throw new Error('unauthorized');
+  }
+  if (response.status === 429) {
+    showLogin(tooManyAttempts(response.headers.get('Retry-After')));
     throw new Error('unauthorized');
   }
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error ?? `Request failed (${response.status})`);
   return body;
+}
+
+function tooManyAttempts(retryAfter) {
+  const minutes = Math.max(1, Math.ceil(Number(retryAfter) / 60) || 15);
+  return `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
 }
 
 // ---------------------------------------------------------------- screens
@@ -56,6 +68,7 @@ async function refresh() {
 // ---------------------------------------------------------------- library
 
 function renderHome() {
+  $('open-people').hidden = state.me?.role !== 'owner';
   $('frame-status').textContent = describeFrame(state.frame);
   $('empty').hidden = state.photos.length > 0;
 
@@ -67,9 +80,17 @@ function renderHome() {
     button.type = 'button';
     const img = document.createElement('img');
     img.src = `/api/photos/${photo.id}/preview`;
-    img.alt = photo.caption || `Photo added ${formatDate(photo.createdAt)}`;
+    img.alt = (photo.caption || `Photo added ${formatDate(photo.createdAt)}`) + (photo.addedBy ? ` by ${photo.addedBy}` : '');
     img.loading = 'lazy';
     button.append(img);
+
+    if (photo.addedBy) {
+      const by = document.createElement('span');
+      by.className = 'by';
+      by.textContent = photo.addedBy;
+      by.setAttribute('aria-hidden', 'true'); // already in the alt text
+      button.append(by);
+    }
 
     const label = badgeFor(photo);
     if (label) {
@@ -120,7 +141,8 @@ function openPhoto(photo) {
   openId = photo.id;
   $('photo-dialog-img').src = `/api/photos/${photo.id}/preview`;
   const shown = photo.shownCount === 0 ? 'not shown yet' : `shown ${photo.shownCount} time${photo.shownCount === 1 ? '' : 's'}`;
-  $('photo-dialog-meta').textContent = `Added ${formatDate(photo.createdAt)}, ${shown}.`;
+  const by = photo.addedBy ? ` by ${photo.addedBy}` : '';
+  $('photo-dialog-meta').textContent = `Added ${formatDate(photo.createdAt)}${by}, ${shown}.`;
   $('photo-dialog').showModal();
 }
 
@@ -189,6 +211,138 @@ $('sign-out').addEventListener('click', () => {
   password = '';
   $('settings-dialog').close();
   showLogin();
+});
+
+// ------------------------------------------------------ people (owner only)
+
+$('open-people').addEventListener('click', async () => {
+  $('new-code').hidden = true;
+  $('people-error').hidden = true;
+  $('people-dialog').showModal();
+  await loadPeople();
+});
+
+$('people-close').addEventListener('click', () => $('people-dialog').close());
+
+// The code is only in the page until "Done" or the dialog closes.
+$('people-dialog').addEventListener('close', () => hideNewCode());
+$('new-code-done').addEventListener('click', () => hideNewCode());
+
+function hideNewCode() {
+  $('new-code').hidden = true;
+  $('new-code-value').textContent = '';
+  $('new-code-status').textContent = '';
+}
+
+async function peopleCall(work) {
+  $('people-error').hidden = true;
+  try {
+    return await work();
+  } catch (err) {
+    if (err.message === 'unauthorized') {
+      $('people-dialog').close();
+    } else {
+      $('people-error').textContent = err.message;
+      $('people-error').hidden = false;
+    }
+    return null;
+  }
+}
+
+async function loadPeople() {
+  const result = await peopleCall(() => api('/api/people'));
+  if (result) renderPeople(result.people);
+}
+
+function renderPeople(people) {
+  const list = $('people-list');
+  list.replaceChildren();
+  $('people-empty').hidden = people.length > 0;
+  for (const person of people) {
+    const item = document.createElement('li');
+    if (person.revoked) item.className = 'revoked';
+
+    const who = document.createElement('div');
+    who.className = 'who';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = person.name;
+    const status = document.createElement('span');
+    status.className = 'muted small';
+    status.textContent = person.revoked ? 'Revoked'
+      : person.lastUsedAt ? `Last used ${formatAgo(person.lastUsedAt)}` : 'Not used yet';
+    who.append(name, status);
+
+    const actions = document.createElement('div');
+    actions.className = 'row-actions';
+    const reissue = document.createElement('button');
+    reissue.type = 'button';
+    reissue.className = 'secondary';
+    reissue.textContent = 'New code';
+    reissue.setAttribute('aria-label', `New code for ${person.name}`);
+    reissue.addEventListener('click', async () => {
+      const prompt = person.revoked
+        ? `Give ${person.name} a new code? They can sign in again with it.`
+        : `Give ${person.name} a new code? Their current code stops working.`;
+      if (!confirm(prompt)) return;
+      const result = await peopleCall(() => api(`/api/people/${person.id}/reissue`, { method: 'POST' }));
+      if (result) { showNewCode(result); await loadPeople(); }
+    });
+    actions.append(reissue);
+
+    if (!person.revoked) {
+      const revoke = document.createElement('button');
+      revoke.type = 'button';
+      revoke.className = 'danger';
+      revoke.textContent = 'Revoke';
+      revoke.setAttribute('aria-label', `Revoke ${person.name}`);
+      revoke.addEventListener('click', async () => {
+        if (!confirm(`Revoke ${person.name}'s code? It stops working straight away.`)) return;
+        const result = await peopleCall(() => api(`/api/people/${person.id}/revoke`, { method: 'POST' }));
+        if (result) await loadPeople();
+      });
+      actions.append(revoke);
+    }
+
+    item.append(who, actions);
+    list.append(item);
+  }
+}
+
+function showNewCode({ person, code }) {
+  $('new-code-name').textContent = person.name;
+  $('new-code-value').textContent = code;
+  $('new-code-status').textContent = '';
+  $('new-code').hidden = false;
+  $('new-code-copy').focus();
+}
+
+$('new-code-copy').addEventListener('click', async () => {
+  const status = $('new-code-status');
+  status.textContent = '';
+  try {
+    await navigator.clipboard.writeText($('new-code-value').textContent);
+    requestAnimationFrame(() => { status.textContent = 'Copied.'; });
+  } catch {
+    // Clipboard access can be refused; the code is selectable as a fallback.
+    requestAnimationFrame(() => { status.textContent = 'Could not copy. Select the code and copy it by hand.'; });
+  }
+});
+
+$('person-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const name = $('person-name').value.trim();
+  if (!name) return;
+  const result = await peopleCall(() => api('/api/people', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  }));
+  if (result) {
+    $('person-name').value = '';
+    showNewCode(result);
+    await loadPeople();
+  }
 });
 
 // ----------------------------------------------------------------- editor

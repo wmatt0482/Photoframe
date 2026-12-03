@@ -11,6 +11,23 @@ const MAX_CAPTION = 200;
 const MIN_SLEEP_S = 5 * 60;
 const MAX_SLEEP_S = 24 * 60 * 60;
 
+// Invite codes: 12 characters from an alphabet without look-alikes (no 0/O,
+// 1/I/L, U), shown as XXXX-XXXX-XXXX. That is about 59 bits, far beyond what
+// the sign-in limit below lets anyone guess.
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789';
+const CODE_LENGTH = 12;
+const MAX_NAME = 40;
+const MAX_PEOPLE = 100;
+const OWNER_NAME = 'Owner';
+// last_used_at is only rewritten when it is older than this, so a person's
+// ordinary requests do not each cost a database write.
+const LAST_USED_RESOLUTION_MS = 60 * 60_000;
+
+// Sign-in limit: this many failed attempts from one IP within the window
+// locks that IP out (even with a correct credential) until the window ends.
+const AUTH_MAX_FAILURES = 10;
+const AUTH_WINDOW_MS = 15 * 60_000;
+
 const DEFAULT_SETTINGS = {
   orientation: 'landscape', // 'landscape' | 'portrait'
   flip: false,              // rotate a further 180 degrees
@@ -24,7 +41,7 @@ export default {
     try {
       return await route(request, env);
     } catch (err) {
-      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      if (err instanceof HttpError) return json({ error: err.message, ...err.extra }, err.status, err.headers);
       console.error(err);
       return json({ error: 'internal error' }, 500);
     }
@@ -43,16 +60,28 @@ async function route(request, env) {
   const preview = pathname.match(/^\/api\/photos\/([0-9a-f]{32})\/preview$/);
   if (preview && method === 'GET') return getPreview(env, preview[1]);
 
+  // The frame's endpoint is deliberately outside the sign-in limit: the frame
+  // usually shares a home IP with phones, and someone mistyping a password
+  // must never lock the frame out. FRAME_TOKEN is long and random instead.
   if (pathname === '/api/frame/next' && method === 'GET') {
     await requireSecret(request, env.FRAME_TOKEN, 'FRAME_TOKEN');
     return frameNext(env, url.searchParams);
   }
 
-  await requireSecret(request, env.UPLOAD_PASSWORD, 'UPLOAD_PASSWORD');
+  const who = await authenticate(request, env);
 
-  if (pathname === '/api/state' && method === 'GET') return json(await getState(env));
+  if (pathname === '/api/state' && method === 'GET') return json(await getState(env, who));
   if (pathname === '/api/settings' && method === 'PUT') return putSettings(env, request);
-  if (pathname === '/api/photos' && method === 'POST') return postPhoto(env, request);
+  if (pathname === '/api/photos' && method === 'POST') return postPhoto(env, request, who);
+
+  // People and their invite codes: the owner only.
+  if (pathname === '/api/people' || pathname.startsWith('/api/people/')) {
+    if (who.role !== 'owner') throw new HttpError(403, 'Only the owner can manage people.');
+    if (pathname === '/api/people' && method === 'GET') return json(await listPeople(env));
+    if (pathname === '/api/people' && method === 'POST') return addPerson(env, request);
+    const person = pathname.match(/^\/api\/people\/([0-9a-f]{32})\/(revoke|reissue)$/);
+    if (person && method === 'POST') return person[2] === 'revoke' ? revokePerson(env, person[1]) : reissueCode(env, person[1]);
+  }
 
   const photo = pathname.match(/^\/api\/photos\/([0-9a-f]{32})(\/next)?$/);
   if (photo && !photo[2] && method === 'DELETE') return deletePhoto(env, photo[1]);
@@ -77,10 +106,10 @@ function serveAsset(request, pathname) {
 
 // ---------------------------------------------------------------- web app API
 
-async function getState(env) {
+async function getState(env, who) {
   const [photos, settings, frame, currentId, nextId] = await Promise.all([
     env.DB.prepare(
-      'SELECT id, created_at, caption, source, shown_count, last_shown_at FROM photos ORDER BY created_at DESC',
+      'SELECT id, created_at, caption, source, shown_count, last_shown_at, added_by FROM photos ORDER BY created_at DESC',
     ).all(),
     getSettings(env),
     kvGet(env, 'frame_status'),
@@ -88,6 +117,8 @@ async function getState(env) {
     kvGet(env, 'next_id'),
   ]);
   return {
+    // Who is signed in, so the clients know whether to offer "People".
+    me: { role: who.role, name: who.name },
     settings,
     frame: frame ?? null,
     currentId: currentId ?? null,
@@ -99,6 +130,7 @@ async function getState(env) {
       source: p.source,
       shownCount: p.shown_count,
       lastShownAt: p.last_shown_at,
+      addedBy: p.added_by ?? null,
     })),
   };
 }
@@ -124,7 +156,7 @@ async function putSettings(env, request) {
   return json(settings);
 }
 
-async function postPhoto(env, request) {
+async function postPhoto(env, request, who) {
   const form = await request.formData().catch(() => null);
   if (!form) throw new HttpError(400, 'expected multipart form data');
   const frameFile = form.get('frame');
@@ -147,10 +179,10 @@ async function postPhoto(env, request) {
   const caption = String(form.get('caption') ?? '').slice(0, MAX_CAPTION);
   const createdAt = Date.now();
   await env.DB.prepare(
-    'INSERT INTO photos (id, created_at, caption, source, frame, preview) VALUES (?, ?, ?, ?, ?, ?)',
-  ).bind(id, createdAt, caption, 'web', frame.buffer, preview.buffer).run();
+    'INSERT INTO photos (id, created_at, caption, source, frame, preview, added_by) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).bind(id, createdAt, caption, 'web', frame.buffer, preview.buffer, who.name).run();
 
-  return json({ id, createdAt, caption }, 201);
+  return json({ id, createdAt, caption, addedBy: who.name }, 201);
 }
 
 async function getPreview(env, id) {
@@ -176,6 +208,73 @@ async function pinNext(env, id) {
   if (!row) throw new HttpError(404, 'not found');
   await kvPut(env, 'next_id', id);
   return json({ ok: true, nextId: id });
+}
+
+// ------------------------------------------------------- people (owner only)
+
+const PERSON_COLUMNS = 'id, name, created_at, code_created_at, last_used_at, revoked';
+
+function personJson(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.created_at,
+    codeCreatedAt: row.code_created_at,
+    lastUsedAt: row.last_used_at ?? null,
+    revoked: Boolean(row.revoked),
+  };
+}
+
+async function listPeople(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT ${PERSON_COLUMNS} FROM people ORDER BY revoked ASC, name COLLATE NOCASE ASC`,
+  ).all();
+  return { people: results.map(personJson) };
+}
+
+// Creates a person and returns their code. This response is the only time
+// the code exists in plain text; the database keeps its hash.
+async function addPerson(env, request) {
+  const body = await request.json().catch(() => null);
+  const name = cleanName(body?.name);
+  if (name.toLowerCase() === OWNER_NAME.toLowerCase()) throw new HttpError(400, `"${OWNER_NAME}" is reserved; pick another name`);
+  const [taken, { n }] = await Promise.all([
+    env.DB.prepare('SELECT 1 AS x FROM people WHERE name = ? COLLATE NOCASE').bind(name).first(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM people').first(),
+  ]);
+  if (taken) throw new HttpError(409, `There is already someone called ${name}. Use "New code" to give them a new one.`);
+  if (n >= MAX_PEOPLE) throw new HttpError(409, `That is the most people allowed (${MAX_PEOPLE})`);
+
+  const code = newCode();
+  const now = Date.now();
+  const row = await env.DB.prepare(
+    `INSERT INTO people (id, name, code_hash, created_at, code_created_at) VALUES (?, ?, ?, ?, ?) RETURNING ${PERSON_COLUMNS}`,
+  ).bind(randomId(), name, await sha256Hex(code), now, now).first();
+  return json({ person: personJson(row), code: formatCode(code) }, 201);
+}
+
+// "Reset password": a new code for the same person; the old one stops working
+// at once. Also re-enables a revoked person.
+async function reissueCode(env, id) {
+  const code = newCode();
+  const row = await env.DB.prepare(
+    `UPDATE people SET code_hash = ?, code_created_at = ?, revoked = 0, last_used_at = NULL WHERE id = ? RETURNING ${PERSON_COLUMNS}`,
+  ).bind(await sha256Hex(code), Date.now(), id).first();
+  if (!row) throw new HttpError(404, 'not found');
+  return json({ person: personJson(row), code: formatCode(code) });
+}
+
+async function revokePerson(env, id) {
+  const row = await env.DB.prepare(`UPDATE people SET revoked = 1 WHERE id = ? RETURNING ${PERSON_COLUMNS}`).bind(id).first();
+  if (!row) throw new HttpError(404, 'not found');
+  return json({ person: personJson(row) });
+}
+
+function cleanName(value) {
+  const name = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim();
+  if (!name) throw new HttpError(400, 'name is required');
+  if (name.length > MAX_NAME) throw new HttpError(400, `name must be at most ${MAX_NAME} characters`);
+  return name;
 }
 
 // ------------------------------------------------------------------ frame API
@@ -261,25 +360,128 @@ async function chooseNext(env, { have, advance, settings, now, lastChangeAt }) {
 // -------------------------------------------------------------------- helpers
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, { headers = {}, extra = {} } = {}) {
     super(message);
     this.status = status;
+    this.headers = headers;
+    this.extra = extra;
   }
 }
 
-function json(data, status = 200) {
+function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers },
   });
 }
 
-async function requireSecret(request, secret, name) {
+function bearer(request) {
+  const header = request.headers.get('Authorization') ?? '';
+  return header.startsWith('Bearer ') ? header.slice(7) : '';
+}
+
+function requireConfigured(secret, name) {
   // Fail closed: an unset secret must never mean "no password".
   if (!secret || secret.length < 8) throw new HttpError(500, `server is missing the ${name} secret (8+ characters)`);
-  const header = request.headers.get('Authorization') ?? '';
-  const given = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!(await safeEqual(given, secret))) throw new HttpError(401, 'unauthorized');
+}
+
+async function requireSecret(request, secret, name) {
+  requireConfigured(secret, name);
+  if (!(await safeEqual(bearer(request), secret))) throw new HttpError(401, 'unauthorized');
+}
+
+// Works out who is asking: the owner (UPLOAD_PASSWORD) or a person with an
+// invite code. Failed attempts are counted per client IP; an IP over the
+// limit gets 429 for every credential until its window ends, so guessing
+// cannot continue during a lockout. A request with a valid credential costs
+// one indexed read for the limit and no writes (a person's last-used time is
+// written at most hourly). Successes do not clear the count, so someone with
+// a valid code cannot reset it while guessing the owner password.
+async function authenticate(request, env) {
+  requireConfigured(env.UPLOAD_PASSWORD, 'UPLOAD_PASSWORD');
+  const given = bearer(request);
+  if (!given) throw new HttpError(401, 'unauthorized'); // nothing guessed, nothing counted
+
+  // Cloudflare always sets CF-Connecting-IP in production (and overwrites any
+  // value a client sends). Local dev may not; those requests share a bucket.
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const now = Date.now();
+  const code = normalizeCode(given);
+
+  const statements = [env.DB.prepare('SELECT count, window_start FROM auth_failures WHERE ip = ?').bind(ip)];
+  if (code) {
+    statements.push(env.DB.prepare('SELECT id, name, last_used_at FROM people WHERE code_hash = ? AND revoked = 0')
+      .bind(await sha256Hex(code)));
+  }
+  const [failures, people] = await env.DB.batch(statements);
+
+  const failure = failures.results[0];
+  if (failure && failure.count >= AUTH_MAX_FAILURES && now - failure.window_start < AUTH_WINDOW_MS) {
+    throw tooManyAttempts(failure.window_start + AUTH_WINDOW_MS - now);
+  }
+
+  if (await safeEqual(given, env.UPLOAD_PASSWORD)) return { role: 'owner', name: OWNER_NAME };
+
+  const person = people?.results[0];
+  if (person) {
+    if (!person.last_used_at || now - person.last_used_at >= LAST_USED_RESOLUTION_MS) {
+      await env.DB.prepare('UPDATE people SET last_used_at = ? WHERE id = ?').bind(now, person.id).run();
+    }
+    return { role: 'person', id: person.id, name: person.name };
+  }
+
+  // Count the failure. A fresh window starts when the old one has run out;
+  // the failure that reaches the limit restarts the window, so the lockout
+  // lasts the full window from then. Expired rows are pruned on the way.
+  const [counted] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO auth_failures (ip, count, window_start) VALUES (?1, 1, ?2)
+       ON CONFLICT(ip) DO UPDATE SET
+         count = CASE WHEN window_start <= ?2 - ?3 THEN 1 ELSE count + 1 END,
+         window_start = CASE WHEN window_start <= ?2 - ?3 OR count + 1 >= ?4 THEN ?2 ELSE window_start END
+       RETURNING count, window_start`,
+    ).bind(ip, now, AUTH_WINDOW_MS, AUTH_MAX_FAILURES),
+    env.DB.prepare('DELETE FROM auth_failures WHERE window_start <= ? AND ip != ?').bind(now - AUTH_WINDOW_MS, ip),
+  ]);
+  if (counted.results[0].count >= AUTH_MAX_FAILURES) throw tooManyAttempts(AUTH_WINDOW_MS);
+  throw new HttpError(401, 'unauthorized');
+}
+
+function tooManyAttempts(ms) {
+  const seconds = Math.max(1, Math.ceil(ms / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  return new HttpError(429, `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, {
+    headers: { 'Retry-After': String(seconds) },
+    extra: { retryAfter: seconds },
+  });
+}
+
+// What a person types may have spaces, dashes or lower case. Returns the bare
+// 12-character code, or null if it cannot be an invite code.
+function normalizeCode(text) {
+  const bare = text.toUpperCase().replace(/[\s-]/g, '');
+  return bare.length === CODE_LENGTH && [...bare].every((c) => CODE_ALPHABET.includes(c)) ? bare : null;
+}
+
+function newCode() {
+  // Rejection sampling keeps every character equally likely.
+  const limit = 256 - (256 % CODE_ALPHABET.length);
+  let code = '';
+  while (code.length < CODE_LENGTH) {
+    for (const b of crypto.getRandomValues(new Uint8Array(CODE_LENGTH * 2))) {
+      if (b < limit && code.length < CODE_LENGTH) code += CODE_ALPHABET[b % CODE_ALPHABET.length];
+    }
+  }
+  return code;
+}
+
+function formatCode(code) {
+  return code.match(/.{4}/g).join('-');
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 // Compares digests so timing does not reveal how much of the secret matched.

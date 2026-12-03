@@ -17,8 +17,8 @@
   <section id="login" class="screen" hidden>
     <form id="login-form" class="card narrow">
       <h1>Photoframe</h1>
-      <p class="muted">Enter the password to add pictures.</p>
-      <label for="password">Password</label>
+      <p class="muted">Enter the password or your invite code to add pictures.</p>
+      <label for="password">Password or invite code</label>
       <input id="password" type="password" autocomplete="current-password" required>
       <p id="login-error" class="error" role="alert" hidden></p>
       <button class="primary" type="submit">Sign in</button>
@@ -29,7 +29,10 @@
   <section id="home" class="screen" hidden>
     <header class="topbar">
       <h1>Photoframe</h1>
-      <button id="open-settings" class="ghost" type="button">Settings</button>
+      <div class="actions">
+        <button id="open-people" class="ghost" type="button" hidden>People</button>
+        <button id="open-settings" class="ghost" type="button">Settings</button>
+      </div>
     </header>
 
     <p id="frame-status" class="status muted"></p>
@@ -69,6 +72,28 @@
     <button id="photo-next" class="primary" type="button">Show next</button>
     <button id="photo-delete" class="danger" type="button">Delete</button>
     <button id="photo-close" class="ghost" type="button">Close</button>
+  </dialog>
+
+  <!-- People (owner only) -->
+  <dialog id="people-dialog">
+    <h2>People</h2>
+    <p class="muted small">Give each person their own invite code. They type it where the password goes. Revoke it to stop it working; "New code" replaces a lost one.</p>
+    <div id="new-code" class="new-code" hidden>
+      <p><strong id="new-code-name"></strong>'s code. It is shown only now, so copy it and send it to them.</p>
+      <output id="new-code-value" class="code"></output>
+      <button id="new-code-copy" class="primary" type="button">Copy code</button>
+      <p id="new-code-status" class="muted small center" role="status"></p>
+      <button id="new-code-done" class="ghost" type="button">Done</button>
+    </div>
+    <ul id="people-list" class="people"></ul>
+    <p id="people-empty" class="muted small" hidden>Nobody yet.</p>
+    <form id="person-form">
+      <label for="person-name">Add a person</label>
+      <input id="person-name" type="text" maxlength="40" placeholder="Name, for example Grandma" autocomplete="off" required>
+      <button class="primary" type="submit">Create invite code</button>
+    </form>
+    <p id="people-error" class="error" role="alert" hidden></p>
+    <button id="people-close" class="ghost" type="button">Close</button>
   </dialog>
 
   <!-- Settings -->

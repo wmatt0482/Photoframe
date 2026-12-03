@@ -38,7 +38,7 @@ npx wrangler secret put FRAME_TOKEN
 npm run deploy
 ```
 
-`UPLOAD_PASSWORD` is what you (and anyone you share the frame with) type into the web page. `FRAME_TOKEN` is what the frame sends; make it long and random, for example with `openssl rand -hex 24`. Both must be at least 8 characters. The server refuses all requests until both are set.
+`UPLOAD_PASSWORD` is the owner's password: you type it into the web page or the app, and only it can add, revoke or reissue people's invite codes (see "People and invite codes"). Everyone else gets their own invite code instead of this password. `FRAME_TOKEN` is what the frame sends; make it long and random, for example with `openssl rand -hex 24`. Both must be at least 8 characters. The server refuses all requests until both are set.
 
 Open the URL that `deploy` prints, sign in, and add a photo. On a phone, use "Add to Home Screen" to get an app icon.
 
@@ -77,6 +77,34 @@ To go back to the stock firmware, flash the image in Waveshare's repository (`03
 
 If pictures come out upside down, tick "flip them" in Settings and re-add the photo.
 
+Each photo shows who added it (a person's name, or "Owner"). Photos added before invite codes existed show nothing.
+
+## People and invite codes
+
+Instead of sharing the owner password, give each person their own invite code. They type it into the same "Password or invite code" field on the web page or in the iPhone app (case, spaces and dashes do not matter). There are no accounts, emails or sign-ups.
+
+Sign in with the owner password, then:
+
+| To | Web page | iPhone app |
+| --- | --- | --- |
+| Add a person | People, type a name, "Create invite code" | People (the two-person icon), type a name, "Create Invite Code" |
+| Revoke a person | People, "Revoke" next to them | People, tap them, "Revoke" |
+| Reset a lost code (reissue) | People, "New code" next to them | People, tap them, "New Code" |
+
+A new code looks like `4A8V-Z9C7-ZBVQ` and is shown **once**, with Copy (and Share in the app). The server keeps only a SHA-256 hash of it, so nobody, including the owner, can look it up later; if it is lost, issue a new one. Revoking stops the code at once (anyone signed in with it is signed out at their next request). "New code" gives the same person a new code and the old one stops working; on a revoked person it also lets them back in. People are never deleted, so their names stay on the photos they added.
+
+What a person with a code can do: everything the web page and app do (library, add, "Show next", delete any photo, settings). Only the owner sees and uses People.
+
+The People list shows when each code was last used (to the nearest hour).
+
+## Sign-in limit
+
+Ten failed sign-ins (wrong password or code) from one IP address within 15 minutes lock that IP out for 15 minutes. While locked out, every request from that IP gets "Too many attempts. Try again in N minutes." (HTTP 429 with `Retry-After`), even with a correct password, so guessing cannot continue. Other IPs are not affected.
+
+- Phones on the same home Wi-Fi usually share one public IP, so someone mistyping ten times locks out the whole household's web page and app for up to 15 minutes. Wait it out; there is no override.
+- The frame is never affected: its endpoint is not part of the limit, so it keeps working even when its home IP is locked out.
+- A correct sign-in does not reset the count, so someone with a valid code cannot use it to keep guessing the owner password.
+
 ## Test without the hardware
 
 ```bash
@@ -96,9 +124,11 @@ node tools/fake-frame.mjs http://127.0.0.1:8787 dev-frame-token --out frame.png
 
 `fake-frame.mjs` makes the same request the firmware makes and saves what the panel would show as a PNG.
 
+`npm test` runs the unit tests, including the Worker's sign-in, invite code and sign-in-limit tests against an in-memory database. The integration script sends a made-up `CF-Connecting-IP` header with each request (local dev honours it; Cloudflare replaces it) so its deliberate failed sign-ins do not lock out your browser or the simulator. Without that header, local requests all count as `127.0.0.1`. If you lock yourself out locally, clear the counts with `npx wrangler d1 execute photoframe --local --command "DELETE FROM auth_failures"`.
+
 ## iPhone app
 
-`ios/` holds a native SwiftUI app that does what the web page does, through the same API and the same upload password: sign in, library grid, add a photo, crop, contrast and colour, a preview in the six inks, send, "Show next", delete, settings and frame status. It needs Xcode 16 or newer and iOS 17 or newer, and has no third-party packages.
+`ios/` holds a native SwiftUI app that does what the web page does, through the same API and the same sign-in (owner password or invite code): sign in, library grid, add a photo, crop, contrast and colour, a preview in the six inks, send, "Show next", delete, settings and frame status. It needs Xcode 16 or newer and iOS 17 or newer, and has no third-party packages.
 
 Open `ios/Photoframe.xcodeproj`, pick an iPhone simulator, and press Run. From the command line:
 
@@ -133,12 +163,12 @@ No team-prefixed `keychain-access-groups` entitlement is needed: iOS accepts an 
 How it relates to the web page:
 
 - **Same image code.** The app bundles `server/public/epd.js` at build time (the Xcode project references the file; there is no copy) and runs it in JavaScriptCore, so dithering and packing are the web page's own code. A unit test checks the output is byte-identical to Node running the same file. After changing `epd.js`, run `node ios/tools/make-epd-fixture.mjs` to refresh the expected hashes, then run the tests.
-- **Same API and password.** The server address and password are kept in the Keychain. The address defaults to the production Worker and can be changed on the sign-in screen.
+- **Same API and sign-in.** The server address and the password or invite code are kept in the Keychain. The share extension uses whichever one the app saved. The address defaults to the production Worker and can be changed on the sign-in screen.
 - **Cropping differs slightly.** The crop is drawn with CoreGraphics instead of a browser canvas, so resampling can differ by a level or so per pixel. Everything after the crop matches.
 
 Layout: `ios/Photoframe/` is the SwiftUI app. `ios/PhotoframeKit/` holds the API client, Keychain store and image pipeline with no SwiftUI dependency. `ios/PhotoframeUI/` holds the crop view shared by the app and the share extension, and `ios/PhotoframeShare/` is the share extension.
 
-Tests (`Product > Test`, or `xcodebuild ... test`): unit tests run anywhere. The UI tests sign in, upload, use "Show next", change settings and delete, so they must point at a local dev server (see "Test without the hardware") with at least one photo in the simulator's library (`xcrun simctl addmedia booted photo.jpg`). They refuse to run against `workers.dev`. Plain `http://` is allowed only for local addresses. `ShareExtensionUITests` drives the real share sheet: it opens Photos, shares a photo to Photoframe, sends it and checks it appears in the app's library, and checks the "sign in first" message when signed out.
+Tests (`Product > Test`, or `xcodebuild ... test`): unit tests run anywhere. The UI tests sign in, upload, use "Show next", change settings and delete, and add a person, sign in with their invite code, revoke and reissue it (`testPeopleAndInviteCodeSignIn`; it leaves a revoked "UI Test NNNN" person behind). `testTooManyAttemptsMessage` is skipped unless you lock out `127.0.0.1` first (ten wrong passwords with curl) and run with `TEST_RUNNER_PHOTOFRAME_TEST_LOCKED=1`. To run the UI tests signed in with an invite code instead of the owner password, pass `TEST_RUNNER_PHOTOFRAME_TEST_PASSWORD=<code>` to `xcodebuild`. The UI tests must point at a local dev server (see "Test without the hardware") with at least one photo in the simulator's library (`xcrun simctl addmedia booted photo.jpg`). They refuse to run against `workers.dev`. Plain `http://` is allowed only for local addresses. `ShareExtensionUITests` drives the real share sheet: it opens Photos, shares a photo to Photoframe, sends it and checks it appears in the app's library, and checks the "sign in first" message when signed out.
 
 ## Frame API
 
@@ -184,7 +214,27 @@ The serial port is the chip's built-in USB port, so it disappears while the fram
 
 ## Security
 
-Previews are served by photo id alone (128 random bits) so the page can show them in `<img>` tags; everything else needs the password or the frame token. WiFi credentials and the frame token are compiled into the firmware, so anyone with the frame and a USB cable can read them. There is no rate limit on password guesses, so use a long password.
+- **Credentials.** Everything except previews needs the owner password, an invite code, or (for the frame's endpoint only) the frame token. All three are sent as `Authorization: Bearer ...` over HTTPS. There are no sessions: the web page keeps the password or code in the browser's local storage, the app in the Keychain.
+- **Invite codes** are 12 characters from a 30-letter alphabet (about 59 random bits) and are stored only as SHA-256 hashes. With the sign-in limit, guessing one is not practical. Revoke or reissue a code if it leaks.
+- **The owner password** is chosen by you, so it is the weakest secret: make it long. The sign-in limit slows guessing from one IP (40 guesses an hour at most) but someone with many IPs gets more.
+- **Sign-in limit.** See "Sign-in limit" above. Counts are kept per IP from Cloudflare's `CF-Connecting-IP` header, in the `auth_failures` table.
+- **The frame token** is not rate-limited (so a lockout can never strand the frame); it must be long and random (`openssl rand -hex 24`).
+- **Previews** are served by photo id alone (128 random bits) so the page can show them in `<img>` tags.
+- **People can delete.** Anyone with a valid code can delete any photo and change settings. Revoke a code to stop that person.
+- WiFi credentials and the frame token are compiled into the firmware, so anyone with the frame and a USB cable can read them.
+
+## Rolling out invite codes to production (NOT YET RUN)
+
+The invite-code change was built and tested only against the local dev server. Production (`https://photoframe.photoframe-server.workers.dev`) still runs the old Worker and has not had the new migration. To roll it out, from `server/`:
+
+```bash
+cd server
+npx wrangler d1 migrations list photoframe --remote     # should list 0002_invite_codes.sql as pending
+npx wrangler d1 migrations apply photoframe --remote    # same as: npm run migrate
+npx wrangler deploy                                     # same as: npm run deploy
+```
+
+Run the migration **before** the deploy: the new Worker reads the new tables and column, while the old Worker keeps working against the migrated database (the migration only adds a column and two tables; existing photos are untouched). `UPLOAD_PASSWORD` and `FRAME_TOKEN` do not change, so the frame, the web page and the installed iPhone app keep working without signing in again. Then rebuild and install the iPhone app to get the People screen and "added by"; the old app keeps working meanwhile.
 
 ## Next: text a photo to the frame
 

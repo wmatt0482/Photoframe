@@ -18,7 +18,15 @@ final class PhotoframeUITests: XCTestCase {
     }
 
     /// Launches signed out and signs in to the local server.
-    private func launchAndSignIn() -> XCUIApplication {
+    private func launchAndSignIn(with credential: String? = nil) -> XCUIApplication {
+        let app = launchAndTypeSignIn(credential ?? password)
+        XCTAssertTrue(app.buttons["add-photo"].waitForExistence(timeout: 15), "did not reach the library")
+        dismissSavePassword(app)
+        return app
+    }
+
+    /// Launches signed out, fills in the server and the credential, and taps Sign In.
+    private func launchAndTypeSignIn(_ credential: String) -> XCUIApplication {
         XCTAssertFalse(server.contains("workers.dev"), "UI tests must not run against the production server")
         let app = XCUIApplication()
         app.launchArguments = ["-ui-testing-reset"]
@@ -33,11 +41,8 @@ final class PhotoframeUITests: XCTestCase {
         serverField.typeText(server)
         let passwordField = app.secureTextFields["password"]
         passwordField.tap()
-        passwordField.typeText(password)
+        passwordField.typeText(credential)
         app.buttons["sign-in"].tap()
-
-        XCTAssertTrue(app.buttons["add-photo"].waitForExistence(timeout: 15), "did not reach the library")
-        dismissSavePassword(app)
         return app
     }
 
@@ -115,6 +120,108 @@ final class PhotoframeUITests: XCTestCase {
         let shrank = NSPredicate { _, _ in self.photoCells(app).count == before - 1 }
         expectation(for: shrank, evaluatedWith: nil)
         waitForExpectations(timeout: 10)
+    }
+
+    /// Owner: People -> add a person -> the code is shown once. That person
+    /// signs in with the code and sees no People button. The owner revokes the
+    /// code (it stops working), then issues a new one (it works).
+    func testPeopleAndInviteCodeSignIn() throws {
+        let name = "UI Test \(Int.random(in: 1000...9999))"
+
+        // Owner adds a person.
+        var app = launchAndSignIn()
+        let people = app.buttons["people"]
+        tap(people, until: app.textFields["person-name"], in: app)
+        attach(app, "people-empty-form")
+        app.textFields["person-name"].tap()
+        app.textFields["person-name"].typeText(name)
+        app.buttons["add-person"].tap()
+        let codeText = app.staticTexts["issued-code"]
+        XCTAssertTrue(codeText.waitForExistence(timeout: 10), "no code shown")
+        let code = codeText.label
+        XCTAssertTrue(code.range(of: #"^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$"#, options: .regularExpression) != nil, "odd code \(code)")
+        app.buttons["copy-code"].tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["share-code"].exists)
+        attach(app, "issued-code")
+        app.buttons["code-done"].tap()
+        let row = app.buttons["person-\(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        attach(app, "people-list")
+        app.terminate()
+
+        // The person signs in with the code, typed in lower case.
+        app = launchAndSignIn(with: code.lowercased())
+        XCTAssertFalse(app.buttons["people"].exists, "a person must not see People")
+        attach(app, "library-as-person")
+        app.terminate()
+
+        // Owner revokes it.
+        app = launchAndSignIn()
+        tap(app.buttons["people"], until: app.buttons["person-\(name)"], in: app)
+        app.buttons["person-\(name)"].tap()
+        let revoke = dialogButton(app, "Revoke")
+        XCTAssertTrue(revoke.waitForExistence(timeout: 5))
+        attach(app, "person-actions")
+        revoke.tap()
+        let revokedRow = NSPredicate { _, _ in app.buttons["person-\(name)"].label.contains("Revoked") }
+        expectation(for: revokedRow, evaluatedWith: nil)
+        waitForExpectations(timeout: 10)
+        app.terminate()
+
+        // The revoked code is refused.
+        app = launchAndTypeSignIn(code)
+        let error = app.staticTexts["sign-in-error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 15))
+        XCTAssertEqual(error.label, "That password or invite code was not accepted.")
+        attach(app, "revoked-code-refused")
+        app.terminate()
+
+        // Owner issues a new code; it works.
+        app = launchAndSignIn()
+        tap(app.buttons["people"], until: app.buttons["person-\(name)"], in: app)
+        app.buttons["person-\(name)"].tap()
+        let reissue = dialogButton(app, "New Code")
+        XCTAssertTrue(reissue.waitForExistence(timeout: 5))
+        reissue.tap()
+        XCTAssertTrue(app.staticTexts["issued-code"].waitForExistence(timeout: 10))
+        let fresh = app.staticTexts["issued-code"].label
+        XCTAssertNotEqual(fresh, code)
+        app.buttons["code-done"].tap()
+        app.terminate()
+
+        app = launchAndSignIn(with: fresh)
+        XCTAssertFalse(app.buttons["people"].exists)
+        app.terminate()
+
+        // Tidy up: revoke the test person again.
+        app = launchAndSignIn()
+        tap(app.buttons["people"], until: app.buttons["person-\(name)"], in: app)
+        app.buttons["person-\(name)"].tap()
+        dialogButton(app, "Revoke").tap()
+        expectation(for: revokedRow, evaluatedWith: nil)
+        waitForExpectations(timeout: 10)
+    }
+
+    /// The sign-in limit's message. Opt-in, because it needs the simulator's
+    /// IP (127.0.0.1 on the local server) locked out first, for example with
+    /// ten wrong passwords from curl; run with PHOTOFRAME_TEST_LOCKED=1 and
+    /// clear the lockout afterwards (README, "Test without the hardware").
+    func testTooManyAttemptsMessage() throws {
+        guard ProcessInfo.processInfo.environment["PHOTOFRAME_TEST_LOCKED"] == "1" else {
+            throw XCTSkip("set PHOTOFRAME_TEST_LOCKED=1 after locking out 127.0.0.1")
+        }
+        let app = launchAndTypeSignIn(password)
+        let error = app.staticTexts["sign-in-error"]
+        XCTAssertTrue(error.waitForExistence(timeout: 15))
+        XCTAssertTrue(error.label.hasPrefix("Too many attempts. Try again in "), error.label)
+        XCTAssertTrue(error.label.hasSuffix(" minutes.") || error.label.hasSuffix(" minute."), error.label)
+        attach(app, "too-many-attempts")
+    }
+
+    /// A button in a confirmation dialog (an action sheet or a popover, depending on the OS).
+    private func dialogButton(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
     /// Taps, and taps again if a late system sheet (the password prompt) ate the first tap.

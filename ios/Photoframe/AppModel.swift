@@ -26,6 +26,8 @@ final class AppModel {
     }
 
     var isSignedIn: Bool { api != nil }
+    /// Only the owner (the upload password) can manage people.
+    var isOwner: Bool { state?.isOwner ?? false }
     var savedServerText: String { store.serverText ?? ServerCredentials.defaultServer }
 
     func signIn(server: String, password: String) async {

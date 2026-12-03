@@ -7,6 +7,7 @@ struct LibraryView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var editing: EditorModel?
     @State private var showingSettings = false
+    @State private var showingPeople = false
     @State private var loadingPhoto = false
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 8)]
@@ -55,6 +56,12 @@ struct LibraryView: View {
                     Button("Settings", systemImage: "gearshape") { showingSettings = true }
                         .accessibilityIdentifier("settings")
                 }
+                if model.isOwner {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("People", systemImage: "person.2") { showingPeople = true }
+                            .accessibilityIdentifier("people")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     if loadingPhoto {
                         ProgressView()
@@ -80,6 +87,9 @@ struct LibraryView: View {
             }
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
+            }
+            .sheet(isPresented: $showingPeople) {
+                PeopleView()
             }
             .fullScreenCover(item: $editing) { editor in
                 EditorView(editor: editor)
@@ -133,6 +143,17 @@ struct PhotoCell: View {
         .aspectRatio(5 / 3, contentMode: .fit)
         .background(Color.secondary.opacity(0.15))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(alignment: .topTrailing) {
+            if let by = photo.addedBy {
+                Text(by)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.thinMaterial, in: Capsule())
+                    .padding(6)
+            }
+        }
         .overlay(alignment: .bottomLeading) {
             if let badge {
                 Text(badge)
@@ -151,7 +172,8 @@ struct PhotoCell: View {
     private var accessibilityText: String {
         let added = photo.caption.flatMap { $0.isEmpty ? nil : $0 }
             ?? "Photo added \(photo.createdDate.formatted(date: .abbreviated, time: .omitted))"
-        return [added, badge].compactMap { $0 }.joined(separator: ", ")
+        let by = photo.addedBy.map { "added by \($0)" }
+        return [added, by, badge].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
