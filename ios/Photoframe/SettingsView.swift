@@ -59,12 +59,7 @@ struct SettingsView: View {
         Section("Frame") {
             if let frame = model.state?.frame {
                 LabeledContent("Last check-in", value: FrameDescription.ago(frame.seenDate))
-                if frame.onUsb == true {
-                    LabeledContent("Power", value: "USB")
-                }
-                if let pct = frame.batteryPct, pct >= 0 {
-                    LabeledContent("Battery", value: "\(Int(pct))%")
-                }
+                LabeledContent("Power") { BatteryBadge(state: BatteryState(frame)) }
                 if let mv = frame.batteryMv, mv > 0 {
                     LabeledContent("Battery voltage", value: String(format: "%.2f V", mv / 1000))
                 }

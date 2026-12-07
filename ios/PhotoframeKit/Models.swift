@@ -27,12 +27,83 @@ public struct FrameStatus: Codable, Equatable, Sendable {
     public var batteryMv: Double?
     public var batteryPct: Double?
     public var onUsb: Bool?
+    /// Firmware 2 and later; nil from older firmware.
+    public var batteryPresent: Bool?
+    /// "no", "charging" or "full". Firmware 2 and later.
+    public var charging: String?
     public var rssi: Double?
     public var firmware: String?
     /// Id of the photo on the panel.
     public var showing: String?
 
     public var seenDate: Date { Date(timeIntervalSince1970: seenAt / 1000) }
+}
+
+/// The frame's power state, worked out from its last check-in.
+public enum BatteryState: Equatable, Sendable {
+    /// Running from USB with no battery fitted.
+    case pluggedInNoBattery
+    case charging(percent: Int)
+    case full
+    /// On USB, but the firmware is too old to say whether it is charging.
+    case pluggedIn(percent: Int)
+    case onBattery(percent: Int)
+    case unknown
+
+    public init(_ frame: FrameStatus) {
+        let usb = frame.onUsb == true
+        guard frame.batteryPresent != false, let raw = frame.batteryPct, raw >= 0 else {
+            self = usb ? .pluggedInNoBattery : .unknown
+            return
+        }
+        let percent = min(100, Int(raw.rounded()))
+        switch frame.charging {
+        case "charging": self = .charging(percent: percent)
+        case "full": self = .full
+        default: self = usb ? .pluggedIn(percent: percent) : .onBattery(percent: percent)
+        }
+    }
+
+    public var percent: Int? {
+        switch self {
+        case .charging(let p), .pluggedIn(let p), .onBattery(let p): return p
+        case .full: return 100
+        case .pluggedInNoBattery, .unknown: return nil
+        }
+    }
+
+    public var isLow: Bool {
+        if case .onBattery(let p) = self { return p <= 15 }
+        return false
+    }
+
+    /// Short text, for example "Charging, 62%".
+    public var text: String {
+        switch self {
+        case .pluggedInNoBattery: return "Plugged in, no battery"
+        case .charging(let p): return "Charging, \(p)%"
+        case .full: return "Fully charged"
+        case .pluggedIn(let p): return "Plugged in, \(p)%"
+        case .onBattery(let p): return p <= 15 ? "Battery low, \(p)%" : "Battery \(p)%"
+        case .unknown: return "Battery unknown"
+        }
+    }
+
+    /// SF Symbol name.
+    public var symbol: String {
+        switch self {
+        case .pluggedInNoBattery: return "powerplug.fill"
+        case .charging, .pluggedIn: return "battery.100percent.bolt"
+        case .full: return "battery.100percent"
+        case .unknown: return "battery.0percent"
+        case .onBattery(let p):
+            if p > 87 { return "battery.100percent" }
+            if p > 62 { return "battery.75percent" }
+            if p > 37 { return "battery.50percent" }
+            if p > 15 { return "battery.25percent" }
+            return "battery.0percent"
+        }
+    }
 }
 
 public struct Photo: Codable, Hashable, Identifiable, Sendable {

@@ -299,6 +299,9 @@ async function frameNext(env, params) {
     batteryMv: numberOrNull(params.get('mv')),
     batteryPct: numberOrNull(params.get('pct')),
     onUsb: params.get('usb') === '1',
+    // Firmware 2 and later; null from older firmware.
+    batteryPresent: params.has('bat') ? params.get('bat') === '1' : null,
+    charging: { 0: 'no', 1: 'charging', 2: 'full' }[params.get('chg')] ?? null,
     rssi: numberOrNull(params.get('rssi')),
     firmware: (params.get('fw') ?? '').slice(0, 16),
     showing: chosen ? chosen.id : have,

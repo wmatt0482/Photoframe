@@ -16,10 +16,15 @@ struct LibraryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(FrameDescription.summary(model.state?.frame))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("frame-status")
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let frame = model.state?.frame {
+                            BatteryBadge(state: BatteryState(frame))
+                        }
+                        Text(FrameDescription.summary(model.state?.frame))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("frame-status")
+                    }
 
                     if let error = model.errorMessage {
                         Text(error).foregroundStyle(.red)
@@ -180,13 +185,7 @@ struct PhotoCell: View {
 enum FrameDescription {
     static func summary(_ frame: FrameStatus?) -> String {
         guard let frame else { return "The frame has not checked in yet." }
-        var parts = ["Frame last checked in \(ago(frame.seenDate))"]
-        if frame.onUsb == true {
-            parts.append("on USB power")
-        } else if let pct = frame.batteryPct, pct >= 0 {
-            parts.append("battery \(Int(pct))%")
-        }
-        return parts.joined(separator: ", ") + "."
+        return "Frame last checked in \(ago(frame.seenDate))."
     }
 
     static func ago(_ date: Date) -> String {
@@ -194,5 +193,27 @@ enum FrameDescription {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+/// Battery symbol and a short line such as "Charging, 62%".
+struct BatteryBadge: View {
+    let state: BatteryState
+
+    var body: some View {
+        Label(state.text, systemImage: state.symbol)
+            .font(.subheadline.weight(.semibold))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(tint)
+            .accessibilityIdentifier("frame-battery")
+    }
+
+    private var tint: Color {
+        if state.isLow { return .red }
+        switch state {
+        case .charging, .full: return .green
+        case .unknown: return .secondary
+        default: return .primary
+        }
     }
 }

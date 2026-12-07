@@ -115,9 +115,19 @@ function badgeFor(photo) {
 function describeFrame(frame) {
   if (!frame) return 'The frame has not checked in yet.';
   const parts = [`Frame last checked in ${formatAgo(frame.seenAt)}`];
-  if (frame.onUsb) parts.push('on USB power');
-  else if (frame.batteryPct !== null && frame.batteryPct >= 0) parts.push(`battery ${frame.batteryPct}%`);
+  const power = describePower(frame);
+  if (power) parts.push(power);
   return parts.join(', ') + '.';
+}
+
+// Mirrors BatteryState in the iPhone app.
+function describePower(frame) {
+  const pct = frame.batteryPct !== null && frame.batteryPct >= 0 ? `${Math.round(frame.batteryPct)}%` : null;
+  if (frame.batteryPresent === false || !pct) return frame.onUsb ? 'plugged in, no battery' : '';
+  if (frame.charging === 'charging') return `charging, ${pct}`;
+  if (frame.charging === 'full') return 'fully charged';
+  if (frame.onUsb) return `plugged in, battery ${pct}`;
+  return `battery ${pct}`;
 }
 
 function formatAgo(ms) {

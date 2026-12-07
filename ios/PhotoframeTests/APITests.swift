@@ -40,4 +40,21 @@ final class APITests: XCTestCase {
         XCTAssertTrue(body.contains("name=\"frame\"; filename=\"frame.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"))
         XCTAssertTrue(body.hasSuffix("--\(form.boundary)--\r\n"))
     }
+
+    func testBatteryStateCoversEveryPowerCase() {
+        func frame(pct: Double?, usb: Bool, present: Bool?, charging: String?) -> FrameStatus {
+            FrameStatus(seenAt: 0, batteryMv: nil, batteryPct: pct, onUsb: usb,
+                        batteryPresent: present, charging: charging, rssi: nil, firmware: nil, showing: nil)
+        }
+        XCTAssertEqual(BatteryState(frame(pct: -1, usb: true, present: false, charging: "no")), .pluggedInNoBattery)
+        XCTAssertEqual(BatteryState(frame(pct: 62, usb: true, present: true, charging: "charging")), .charging(percent: 62))
+        XCTAssertEqual(BatteryState(frame(pct: 100, usb: true, present: true, charging: "full")), .full)
+        XCTAssertEqual(BatteryState(frame(pct: 80, usb: true, present: nil, charging: nil)), .pluggedIn(percent: 80))
+        XCTAssertEqual(BatteryState(frame(pct: 80, usb: false, present: true, charging: "no")), .onBattery(percent: 80))
+        XCTAssertEqual(BatteryState(frame(pct: nil, usb: false, present: nil, charging: nil)), .unknown)
+        let low = BatteryState(frame(pct: 9, usb: false, present: true, charging: "no"))
+        XCTAssertTrue(low.isLow)
+        XCTAssertEqual(low.text, "Battery low, 9%")
+        XCTAssertEqual(BatteryState(frame(pct: 62, usb: true, present: true, charging: "charging")).text, "Charging, 62%")
+    }
 }

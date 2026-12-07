@@ -114,8 +114,23 @@ try {
   await step('records the frame check-in', async () => {
     const s = await state();
     assert.equal(s.frame.batteryPct, 80);
+    assert.equal(s.frame.batteryPresent, null);
+    assert.equal(s.frame.charging, null);
     assert.equal(s.frame.showing, b);
     assert.equal(s.currentId, b);
+  });
+
+  await step('records the charging state from newer firmware', async () => {
+    await next(have, '&usb=1&bat=1&chg=1');
+    let s = await state();
+    assert.equal(s.frame.batteryPresent, true);
+    assert.equal(s.frame.charging, 'charging');
+    assert.equal(s.frame.onUsb, true);
+    await next(have, '&usb=1&bat=0&chg=0');
+    s = await state();
+    assert.equal(s.frame.batteryPresent, false);
+    assert.equal(s.frame.charging, 'no');
+    await next(have);
   });
 
   await step('a button press advances to another picture', async () => {

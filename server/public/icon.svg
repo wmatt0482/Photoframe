@@ -1,7 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#1f5fbf"/>
-  <rect x="96" y="136" width="320" height="240" rx="16" fill="#f6f3ee"/>
-  <rect x="124" y="164" width="264" height="184" fill="#cfe0f7"/>
-  <circle cx="332" cy="216" r="26" fill="#efde44"/>
-  <path d="M124 348l84-104 60 68 40-44 80 80z" fill="#125f20"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#3b2a6b"/><stop offset=".38" stop-color="#c2507a"/>
+    <stop offset=".62" stop-color="#f59a5b"/><stop offset=".8" stop-color="#ffd27a"/>
+  </linearGradient>
+  <radialGradient id="glow"><stop offset=".45" stop-color="#ffe9a8" stop-opacity=".75"/><stop offset="1" stop-color="#ffe9a8" stop-opacity="0"/></radialGradient>
+  <filter id="sh" x="-20%" y="-20%" width="140%" height="150%"><feGaussianBlur stdDeviation="28"/></filter>
+
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbf4e6"/><stop offset="1" stop-color="#ecdcc0"/></linearGradient>
+  <linearGradient id="wood" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b2f3a"/><stop offset="1" stop-color="#14161c"/></linearGradient>
+  <clipPath id="c"><rect x="226" y="296" width="572" height="432" rx="6"/></clipPath></defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <g transform="rotate(-6 512 512)">
+    <rect x="164" y="262" width="696" height="572" rx="36" fill="#5a3d1a" opacity=".45" filter="url(#sh)"/>
+    <rect x="150" y="220" width="724" height="584" rx="36" fill="url(#wood)"/>
+    <rect x="186" y="256" width="652" height="512" rx="14" fill="#fbf8f1"/>
+    
+  <g clip-path="url(#c)"><g transform="translate(226 296) scale(0.715 0.72)">
+    <rect width="800" height="600" fill="url(#sky)"/>
+    <circle cx="560" cy="250" r="150" fill="url(#glow)"/>
+    <circle cx="560" cy="250" r="78" fill="#fff3c4"/>
+    <path d="M0 600 L0 330 C85.0 330 85.0 250 170 250 C250.0 250 250.0 345 330 345 C425.0 345 425.0 285 520 285 C600.0 285 600.0 350 680 350 C740.0 350 740.0 300 800 300 L800 600 Z" fill="#e2725b" opacity=".9"/>
+    <path d="M0 600 L0 420 C70.0 420 70.0 380 140 380 C220.0 380 220.0 300 300 300 C385.0 300 385.0 410 470 410 C555.0 410 555.0 360 640 360 C720.0 360 720.0 430 800 430 L800 600 Z" fill="#2f6f8f"/>
+    <path d="M0 600 L0 470 C90.0 470 90.0 500 180 500 C280.0 500 280.0 420 380 420 C470.0 420 470.0 490 560 490 C630.0 490 630.0 440 700 440 C750.0 440 750.0 470 800 470 L800 600 Z" fill="#1f4d5c"/>
+    <path d="M0 600 L0 560 C100.0 560 100.0 520 200 520 C310.0 520 310.0 560 420 560 C520.0 560 520.0 515 620 515 C710.0 515 710.0 550 800 550 L800 600 Z" fill="#12303b"/>
+  </g></g>
+  </g>
 </svg>

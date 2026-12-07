@@ -20,7 +20,7 @@
 #include "config.h"
 #include "epd.h"
 
-#define FW_VERSION "1"
+#define FW_VERSION "2"
 
 static const uint32_t kWifiTimeoutMs   = 20000;
 static const uint32_t kHttpTimeoutMs   = 20000;
@@ -94,13 +94,22 @@ static esp_err_t onHttpEvent(esp_http_client_event_t *evt) {
 static void fetchFrame(const String &have, bool advance, uint8_t *frame) {
   fetched = FetchResult();
 
-  char url[320];
+  // bat: is a battery connected. chg: 0 not charging, 1 charging, 2 full.
+  bool battery = pmuOk && pmu.isBatteryConnect();
+  int charge = 0;
+  if (battery && pmu.isVbusIn()) {
+    if (pmu.isCharging()) charge = 1;
+    else if (pmu.getChargerStatus() == XPOWERS_AXP2101_CHG_DONE_STATE) charge = 2;
+  }
+
+  char url[360];
   snprintf(url, sizeof(url),
-           "%s/api/frame/next?have=%s&advance=%d&mv=%d&pct=%d&usb=%d&rssi=%d&fw=%s",
+           "%s/api/frame/next?have=%s&advance=%d&mv=%d&pct=%d&usb=%d&bat=%d&chg=%d&rssi=%d&fw=%s",
            SERVER_URL, have.c_str(), advance ? 1 : 0,
            pmuOk ? (int)pmu.getBattVoltage() : 0,
            pmuOk ? (int)pmu.getBatteryPercent() : -1,
            pmuOk && pmu.isVbusIn() ? 1 : 0,
+           battery ? 1 : 0, charge,
            (int)WiFi.RSSI(), FW_VERSION);
 
   esp_http_client_config_t cfg = {};
