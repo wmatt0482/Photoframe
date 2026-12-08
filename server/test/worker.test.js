@@ -362,6 +362,8 @@ test('a low battery sends one alert, and another only after a charge', async (t)
   await frameCheckIn('usb=0&bat=1&chg=0&pct=90');
   await frameCheckIn('usb=0&bat=1&chg=0&pct=14');
   assert.equal(sent.length, 2, 'alerts again after a charge');
+  assert.equal(sent[1].headers.authorization, sent[0].headers.authorization,
+    'the sign-in token is reused: Apple refuses frequent new ones');
 });
 
 test('no push key or no phone: nothing is sent and the frame is still served', async (t) => {

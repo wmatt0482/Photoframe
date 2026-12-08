@@ -23,13 +23,27 @@ async function providerToken(env, now) {
   return `${head}.${claims}.${b64url(signature)}`;
 }
 
+// Apple refuses senders that sign a new token more than once every 20 minutes
+// (429 TooManyProviderTokenUpdates), and a token is good for an hour. So keep
+// one in the database and reuse it for 45 minutes.
+const TOKEN_REUSE_MS = 45 * 60 * 1000;
+async function cachedProviderToken(env, now) {
+  const row = await env.DB.prepare("SELECT v FROM kv WHERE k = 'apns_jwt'").first();
+  const saved = row ? JSON.parse(row.v) : null;
+  if (saved && saved.kid === env.APNS_KEY_ID && now >= saved.at && now - saved.at < TOKEN_REUSE_MS) return saved.jwt;
+  const jwt = await providerToken(env, now);
+  await env.DB.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+    .bind('apns_jwt', JSON.stringify({ jwt, at: now, kid: env.APNS_KEY_ID })).run();
+  return jwt;
+}
+
 // Sends one alert to every registered phone. Returns how many Apple accepted.
 export async function sendPush(env, now, { title, body }) {
   if (!pushConfigured(env)) return { configured: false, sent: 0 };
   const { results } = await env.DB.prepare('SELECT token, sandbox FROM push_devices').all();
   if (results.length === 0) return { configured: true, sent: 0 };
 
-  const jwt = await providerToken(env, now);
+  const jwt = await cachedProviderToken(env, now);
   let sent = 0;
   for (const device of results) {
     const host = device.sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
