@@ -468,3 +468,49 @@ test('state carries the forecast fields, and a refused alert says why', async (t
   const result = await (await call('POST', '/api/push/test', { token: OWNER })).json();
   assert.deepEqual(result, { configured: true, sent: 0, refused: 'InvalidProviderToken' });
 });
+
+// ------------------------------------------------------------------ frame Wi-Fi
+
+test('a network added in the app reaches the frame once, then its password is wiped', async () => {
+  const unhex = (h) => Buffer.from(h, 'hex').toString();
+  let list = await (await call('GET', '/api/wifi', { token: OWNER })).json();
+  assert.deepEqual(list.networks, []);
+
+  assert.equal((await call('POST', '/api/wifi', { token: OWNER, body: { ssid: 'Mom & Dad', password: 'short' } })).status, 400);
+  assert.equal((await call('POST', '/api/wifi', { token: OWNER, body: { ssid: '', password: 'longenough' } })).status, 400);
+  list = await (await call('POST', '/api/wifi', { token: OWNER, body: { ssid: 'Mom & Dad', password: 'tulips 1962' } })).json();
+  assert.deepEqual(list.networks, [{ ssid: 'Mom & Dad', onFrame: false }]);
+  assert.ok(!JSON.stringify(list).includes('tulips'), 'the app never gets a password back');
+
+  // The frame is told there is a new list, and collects it.
+  let res = await frameCheckIn('usb=1&bat=1&chg=1&pct=90&wr=0&net=Home');
+  assert.equal(res.headers.get('X-Wifi-Rev'), '1');
+  assert.match(res.headers.get('X-Orientation'), /^(landscape|portrait)(-flip)?$/);
+  assert.equal((await call('GET', '/api/frame/wifi', { token: OWNER })).status, 401, 'frame token only');
+  res = await call('GET', '/api/frame/wifi', { token: FRAME });
+  assert.equal(res.headers.get('X-Wifi-Rev'), '1');
+  const [op, name, pass] = (await res.text()).trim().split(' ');
+  assert.deepEqual([op, unhex(name), unhex(pass)], ['A', 'Mom & Dad', 'tulips 1962']);
+  assert.equal(kv('wifi').adds[0].pass, 'tulips 1962', 'kept until the frame confirms');
+
+  // The frame confirms: the password is gone from the server.
+  await frameCheckIn('usb=1&bat=1&chg=1&pct=90&wr=1&net=Home');
+  assert.equal(kv('wifi').adds[0].pass, null);
+  assert.equal((await (await call('GET', '/api/frame/wifi', { token: FRAME })).text()).trim(), '');
+  list = await (await call('GET', '/api/wifi', { token: OWNER })).json();
+  assert.deepEqual(list, { current: 'Home', supported: true, networks: [{ ssid: 'Mom & Dad', onFrame: true }] });
+
+  // Forgetting it is passed on the same way.
+  list = await (await call('POST', '/api/wifi/remove', { token: OWNER, body: { ssid: 'Mom & Dad' } })).json();
+  assert.deepEqual(list.networks, []);
+  const line = (await (await call('GET', '/api/frame/wifi', { token: FRAME })).text()).trim().split(' ');
+  assert.deepEqual([line[0], unhex(line[1])], ['D', 'Mom & Dad']);
+  await frameCheckIn('usb=1&bat=1&chg=1&pct=90&wr=2&net=Home');
+  assert.deepEqual(kv('wifi').removes, []);
+});
+
+test('only the owner can change the frame Wi-Fi', async () => {
+  const { code } = await addPerson('Wifi Guest');
+  assert.equal((await call('GET', '/api/wifi', { token: code })).status, 403);
+  assert.equal((await call('POST', '/api/wifi', { token: code, body: { ssid: 'x', password: 'longenough' } })).status, 403);
+});

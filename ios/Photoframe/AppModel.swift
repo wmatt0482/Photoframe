@@ -38,6 +38,12 @@ final class AppModel {
         AppModel.current = self
     }
 
+    /// Runs one Wi-Fi request for WifiView; nil (not an error) when signed out.
+    func wifi<T>(_ call: (PhotoframeAPI) async throws -> T) async throws -> T? {
+        guard let api else { return nil }
+        return try await call(api)
+    }
+
     func loadBattery() async {
         guard let api, let points = try? await api.batteryHistory() else { return }
         batteryPoints = points

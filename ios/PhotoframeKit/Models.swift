@@ -230,3 +230,19 @@ public struct UploadedPhoto: Codable, Equatable, Sendable {
     public var createdAt: Double
     public var caption: String?
 }
+
+/// The frame's Wi-Fi, as the server knows it. Passwords never come back.
+public struct WifiList: Codable, Equatable, Sendable {
+    /// The network the frame last checked in from; nil before firmware 4.
+    public var current: String?
+    /// False until the frame runs firmware that can collect networks.
+    public var supported: Bool
+    public var networks: [WifiNetwork]
+}
+
+public struct WifiNetwork: Codable, Equatable, Sendable, Identifiable {
+    public var ssid: String
+    /// True once the frame has collected this network at a check-in.
+    public var onFrame: Bool
+    public var id: String { ssid }
+}

@@ -91,6 +91,16 @@ final class APITests: XCTestCase {
         XCTAssertEqual(refused.refused, "InvalidProviderToken")
     }
 
+    func testDecodesWifiList() throws {
+        let json = #"{"current":"Home","supported":true,"networks":[{"ssid":"Mom & Dad","onFrame":false}]}"#
+        let list = try JSONDecoder().decode(WifiList.self, from: Data(json.utf8))
+        XCTAssertEqual(list.current, "Home")
+        XCTAssertEqual(list.networks, [WifiNetwork(ssid: "Mom & Dad", onFrame: false)])
+        let old = try JSONDecoder().decode(WifiList.self, from: Data(#"{"current":null,"supported":false,"networks":[]}"#.utf8))
+        XCTAssertNil(old.current)
+        XCTAssertFalse(old.supported)
+    }
+
     func testDecodesBatteryPointAndAlerts() throws {
         let point = try JSONDecoder().decode(BatteryPoint.self, from: Data(#"{"t":1796740000000,"pct":87,"state":"charging"}"#.utf8))
         XCTAssertEqual(point.pct, 87)

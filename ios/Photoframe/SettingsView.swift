@@ -23,6 +23,14 @@ struct SettingsView: View {
                 if let binding = Binding($draft) {
                     frameSection
                     batterySection
+                    if model.isOwner {
+                        Section {
+                            NavigationLink("Wi-Fi Networks") { WifiView() }
+                                .accessibilityIdentifier("wifi-networks")
+                        } footer: {
+                            Text("Add the Wi-Fi at another house before you take the frame there.")
+                        }
+                    }
                     pictureSection(binding)
                     scheduleSection(binding)
                 }

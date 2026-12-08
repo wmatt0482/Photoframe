@@ -106,6 +106,26 @@ public struct PhotoframeAPI: Sendable {
         try await send(request("POST", "/api/push/test"), as: PushResult.self)
     }
 
+    // MARK: The frame's Wi-Fi (owner only)
+
+    public func wifi() async throws -> WifiList {
+        try await send(request("GET", "/api/wifi"), as: WifiList.self)
+    }
+
+    public func addWifi(ssid: String, password: String) async throws -> WifiList {
+        var req = request("POST", "/api/wifi")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["ssid": ssid, "password": password])
+        return try await send(req, as: WifiList.self)
+    }
+
+    public func removeWifi(ssid: String) async throws -> WifiList {
+        var req = request("POST", "/api/wifi/remove")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["ssid": ssid])
+        return try await send(req, as: WifiList.self)
+    }
+
     // MARK: People (owner only; a person gets a 403)
 
     public func people() async throws -> [Person] {

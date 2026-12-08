@@ -84,6 +84,10 @@ async function route(request, env) {
     await requireSecret(request, env.FRAME_TOKEN, 'FRAME_TOKEN');
     return frameNext(env, url.searchParams);
   }
+  if (pathname === '/api/frame/wifi' && method === 'GET') {
+    await requireSecret(request, env.FRAME_TOKEN, 'FRAME_TOKEN');
+    return frameWifi(env);
+  }
 
   const who = await authenticate(request, env);
 
@@ -100,6 +104,14 @@ async function route(request, env) {
     return json(await sendPush(env, Date.now(), { title: 'Photoframe', body: 'Battery alerts are working.' }));
   }
   if (pathname === '/api/photos' && method === 'POST') return postPhoto(env, request, who);
+
+  // The frame's Wi-Fi networks: the owner only.
+  if (pathname === '/api/wifi' || pathname === '/api/wifi/remove') {
+    if (who.role !== 'owner') throw new HttpError(403, 'Only the owner can change the frame\'s Wi-Fi.');
+    if (pathname === '/api/wifi' && method === 'GET') return json(await listWifi(env));
+    if (pathname === '/api/wifi' && method === 'POST') return addWifi(env, request);
+    if (pathname === '/api/wifi/remove' && method === 'POST') return removeWifi(env, request);
+  }
 
   // People and their invite codes: the owner only.
   if (pathname === '/api/people' || pathname.startsWith('/api/people/')) {
@@ -358,6 +370,9 @@ async function frameNext(env, params) {
     // The last reading written to the history.
     logged: log ? { at: now, pct: batteryPct, state: powerState } : last ?? null,
     rssi: numberOrNull(params.get('rssi')),
+    // Firmware 4 and later: the network it is on, and the Wi-Fi list it holds.
+    network: params.has('net') ? params.get('net').slice(0, 32) : null,
+    wifiRev: params.has('wr') ? Number(params.get('wr')) || 0 : null,
     firmware: (params.get('fw') ?? '').slice(0, 16),
     showing: chosen ? chosen.id : have,
   });
@@ -377,6 +392,14 @@ async function frameNext(env, params) {
   }
 
   const headers = { 'X-Sleep-Seconds': String(sleepSeconds), 'Cache-Control': 'no-store' };
+  // So the frame can draw its own Wi-Fi setup screen the right way up.
+  headers['X-Orientation'] = `${settings.orientation}${settings.flip ? '-flip' : ''}`;
+  try {
+    const wifiRev = await wifiCheckIn(env, params);
+    if (wifiRev) headers['X-Wifi-Rev'] = String(wifiRev);
+  } catch (err) {
+    console.error('wifi list failed', err);
+  }
 
   if (!chosen) {
     const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM photos').first();
@@ -572,6 +595,88 @@ async function safeEqual(a, b) {
 
 async function getSettings(env) {
   return { ...DEFAULT_SETTINGS, ...((await kvGet(env, 'settings')) ?? {}) };
+}
+
+// ------------------------------------------------------------ frame Wi-Fi
+//
+// Networks added from the app wait here until the frame collects them at a
+// check-in. Stored as { rev, adds: [{ ssid, pass, rev }], removes: [ssid] }.
+// Once the frame reports the same rev, the passwords and removals are wiped:
+// the server then only remembers the names.
+
+const WIFI_MAX = 6;
+const hex = (text) => [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const getWifi = async (env) => (await kvGet(env, 'wifi')) ?? { rev: 0, adds: [], removes: [] };
+
+// Returns the list's revision for the frame, wiping secrets it has confirmed.
+async function wifiCheckIn(env, params) {
+  const wifi = await getWifi(env);
+  const has = Number(params.get('wr')) || 0;
+  if (wifi.rev > 0 && has === wifi.rev && (wifi.removes.length || wifi.adds.some((n) => n.pass !== null))) {
+    wifi.adds.forEach((n) => { n.pass = null; });
+    wifi.removes = [];
+    await kvPut(env, 'wifi', wifi);
+  }
+  return wifi.rev;
+}
+
+// What the frame downloads: one line per change, values in hex so any network
+// name survives. "A <name> <password>" adds, "D <name>" forgets.
+async function frameWifi(env) {
+  const wifi = await getWifi(env);
+  const lines = [
+    ...wifi.removes.map((ssid) => `D ${hex(ssid)}`),
+    ...wifi.adds.filter((n) => n.pass !== null).map((n) => `A ${hex(n.ssid)} ${hex(n.pass) || '-'}`),
+  ];
+  return new Response(lines.join('\n') + '\n', {
+    headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'X-Wifi-Rev': String(wifi.rev) },
+  });
+}
+
+async function listWifi(env) {
+  const [wifi, frame] = await Promise.all([getWifi(env), kvGet(env, 'frame_status')]);
+  const frameRev = frame?.wifiRev ?? null;
+  return {
+    // The network the frame last checked in from; null before firmware 4.
+    current: frame?.network ?? null,
+    // False until the frame runs firmware that can collect networks.
+    supported: frameRev !== null,
+    networks: wifi.adds.map((n) => ({ ssid: n.ssid, onFrame: frameRev !== null && frameRev >= n.rev })),
+  };
+}
+
+function wifiName(body) {
+  const ssid = typeof body?.ssid === 'string' ? body.ssid : '';
+  const bytes = new TextEncoder().encode(ssid).length;
+  if (bytes < 1 || bytes > 32) throw new HttpError(400, 'A network name is 1 to 32 characters.');
+  return ssid;
+}
+
+async function addWifi(env, request) {
+  const body = await request.json().catch(() => null);
+  const ssid = wifiName(body);
+  const pass = typeof body.password === 'string' ? body.password : '';
+  if (pass !== '' && !/^[\x20-\x7e]{8,63}$/.test(pass)) {
+    throw new HttpError(400, 'A Wi-Fi password is 8 to 63 characters. Leave it empty for an open network.');
+  }
+  const wifi = await getWifi(env);
+  const others = wifi.adds.filter((n) => n.ssid !== ssid);
+  if (others.length >= WIFI_MAX) throw new HttpError(400, `The frame remembers up to ${WIFI_MAX} networks. Remove one first.`);
+  wifi.rev += 1;
+  wifi.adds = [...others, { ssid, pass, rev: wifi.rev }];
+  wifi.removes = wifi.removes.filter((name) => name !== ssid);
+  await kvPut(env, 'wifi', wifi);
+  return json(await listWifi(env));
+}
+
+async function removeWifi(env, request) {
+  const ssid = wifiName(await request.json().catch(() => null));
+  const wifi = await getWifi(env);
+  wifi.rev += 1;
+  wifi.adds = wifi.adds.filter((n) => n.ssid !== ssid);
+  if (!wifi.removes.includes(ssid)) wifi.removes.push(ssid);
+  await kvPut(env, 'wifi', wifi);
+  return json(await listWifi(env));
 }
 
 // ---------------------------------------------------- battery history, alerts
