@@ -134,7 +134,8 @@ function serveAsset(request, pathname) {
 // ---------------------------------------------------------------- web app API
 
 async function getState(env, who) {
-  const [photos, settings, frame, currentId, nextId] = await Promise.all([
+  const now = Date.now();
+  const [photos, settings, frame, currentId, nextId, lastChangeAt, battery] = await Promise.all([
     env.DB.prepare(
       'SELECT id, created_at, caption, source, shown_count, last_shown_at, added_by FROM photos ORDER BY created_at DESC',
     ).all(),
@@ -142,8 +143,19 @@ async function getState(env, who) {
     kvGet(env, 'frame_status'),
     kvGet(env, 'current_id'),
     kvGet(env, 'next_id'),
+    kvGet(env, 'last_change_at'),
+    env.DB.prepare('SELECT t, pct, state FROM battery_log WHERE t >= ? ORDER BY t')
+      .bind(now - FORECAST_LOOKBACK_MS).all().catch(() => ({ results: [] })),
   ]);
+  const waiting = photos.results.some((p) => p.shown_count === 0 && p.id !== currentId);
   return {
+    // When the picture should next change, as a time; null when it will not.
+    nextChangeAt: nextChangeAt({
+      settings, frame, lastChangeAt: lastChangeAt ?? 0, photoCount: photos.results.length,
+      soon: Boolean(nextId) || waiting,
+    }),
+    // Days until the battery reaches the "plug it in" level; null when unknown.
+    batteryDaysLeft: frame && frame.onUsb === false ? batteryDaysLeft(battery.results) : null,
     // Who is signed in, so the clients know whether to offer "People".
     me: { role: who.role, name: who.name },
     // Whether this server can send battery alerts at all.
@@ -563,6 +575,35 @@ async function getSettings(env) {
 }
 
 // ---------------------------------------------------- battery history, alerts
+
+const FORECAST_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
+const FORECAST_MIN_SPAN_MS = 12 * 60 * 60 * 1000;   // too little history says nothing
+const FORECAST_MIN_DROP = 2;                        // percent
+
+// How long the battery will last, from how fast it has fallen since it was
+// last unplugged. Counts down to LOW_PCT, where the "plug it in" alert fires.
+export function batteryDaysLeft(points) {
+  if (!points.length || points[points.length - 1].state !== 'battery') return null;
+  let first = points.length - 1;
+  while (first > 0 && points[first - 1].state === 'battery') first--;
+  const a = points[first], b = points[points.length - 1];
+  const span = b.t - a.t, drop = a.pct - b.pct;
+  if (span < FORECAST_MIN_SPAN_MS || drop < FORECAST_MIN_DROP) return null;
+  const perDay = drop / (span / 86_400_000);
+  return Math.round((Math.max(0, b.pct - LOW_PCT) / perDay) * 10) / 10;
+}
+
+// The frame only changes its picture when it checks in, so the next change is
+// the first check-in at or after the moment a change falls due.
+export function nextChangeAt({ settings, frame, lastChangeAt, photoCount, soon }) {
+  if (!frame || !frame.seenAt || photoCount === 0) return null;
+  const every = (frame.onUsb ? WALL_SLEEP_S : clamp(settings.checkMinutes * 60, MIN_SLEEP_S, MAX_SLEEP_S)) * 1000;
+  const nextCheck = frame.seenAt + every;
+  if (soon) return nextCheck;
+  if (!(settings.rotateMinutes > 0) || photoCount < 2) return null;
+  const due = lastChangeAt + settings.rotateMinutes * 60_000 - 60_000;
+  return due <= nextCheck ? nextCheck : nextCheck + Math.ceil((due - nextCheck) / every) * every;
+}
 
 async function batteryHistory(env, params) {
   const days = clamp(Number(params.get('days')) || 7, 1, 30);

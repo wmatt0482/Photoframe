@@ -72,6 +72,14 @@ struct SettingsView: View {
                 if let time = frame.chargeTimeText {
                     LabeledContent("Charge time", value: time)
                 }
+                if let life = model.state?.batteryLifeText {
+                    LabeledContent("Battery life", value: life.replacingOccurrences(of: " until it needs charging", with: ""))
+                }
+                TimelineView(.periodic(from: .now, by: 15)) { _ in
+                    if let next = model.state?.nextChangeText() {
+                        LabeledContent("Next picture", value: next)
+                    }
+                }
                 if let mv = frame.batteryMv, mv > 0 {
                     LabeledContent("Battery voltage", value: String(format: "%.2f V", mv / 1000))
                 }

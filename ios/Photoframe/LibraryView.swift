@@ -25,12 +25,24 @@ struct LibraryView: View {
                                     .foregroundStyle(.secondary)
                                     .accessibilityIdentifier("frame-charge-time")
                             }
+                            if let life = model.state?.batteryLifeText {
+                                Text(life)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("frame-battery-life")
+                            }
                         }
                         TimelineView(.periodic(from: .now, by: 15)) { _ in
-                            Text(FrameDescription.summary(model.state?.frame))
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("frame-status")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(FrameDescription.summary(model.state?.frame))
+                                    .accessibilityIdentifier("frame-status")
+                                if let next = model.state?.nextChangeText() {
+                                    Text("Next picture \(next)")
+                                        .accessibilityIdentifier("frame-next-change")
+                                }
+                            }
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                         }
                     }
 

@@ -14,7 +14,7 @@ import { pack, PANEL_W, PANEL_H } from '../public/epd.js';
 const root = fileURLToPath(new URL('..', import.meta.url));
 // worker.js imports the bundled web page; build it the way wrangler does.
 execFileSync(process.execPath, ['tools/embed-assets.mjs'], { cwd: root });
-const { default: worker } = await import('../src/worker.js');
+const { default: worker, batteryDaysLeft, nextChangeAt } = await import('../src/worker.js');
 
 const OWNER = 'dev-password';
 const FRAME = 'dev-frame-token';
@@ -424,6 +424,47 @@ test('a token Apple rejects is forgotten', async (t) => {
   withPushKey();
   await registerPhone();
   const result = await (await call('POST', '/api/push/test', { token: OWNER })).json();
-  assert.deepEqual(result, { configured: true, sent: 0 });
+  assert.deepEqual(result, { configured: true, sent: 0, refused: 'Unregistered' });
   assert.equal(env.DB.db.prepare('SELECT COUNT(*) AS n FROM push_devices').get().n, 0);
+});
+
+// ------------------------------------------------------- forecast, next change
+
+test('battery forecast: days until the plug-it-in level, from the current run on battery', () => {
+  const H = 3_600_000;
+  const run = [
+    { t: 0, pct: 60, state: 'battery' },
+    { t: 1 * H, pct: 70, state: 'charging' },
+    { t: 2 * H, pct: 95, state: 'battery' },      // unplugged here
+    { t: 50 * H, pct: 85, state: 'battery' },     // 10% in 48 h = 5% a day
+  ];
+  assert.equal(batteryDaysLeft(run), 14);         // (85 - 15) / 5
+  assert.equal(batteryDaysLeft(run.slice(0, 3)), null, 'one reading is not a trend');
+  assert.equal(batteryDaysLeft([...run, { t: 51 * H, pct: 85, state: 'charging' }]), null, 'plugged in');
+  assert.equal(batteryDaysLeft([{ t: 0, pct: 90, state: 'battery' }, { t: 3 * H, pct: 80, state: 'battery' }]), null,
+    'under 12 hours is too short');
+  assert.equal(batteryDaysLeft([]), null);
+});
+
+test('next change: the first check-in once a change is due', () => {
+  const M = 60_000;
+  const base = { settings: { checkMinutes: 30, rotateMinutes: 120 }, lastChangeAt: 0, photoCount: 5, soon: false };
+  const frame = { seenAt: 100 * M, onUsb: false };
+  assert.equal(nextChangeAt({ ...base, frame }), 130 * M, 'due at 119 min, next check-in at 130');
+  assert.equal(nextChangeAt({ ...base, frame: { seenAt: 40 * M, onUsb: false } }), 130 * M, 'waits for the third check-in');
+  assert.equal(nextChangeAt({ ...base, frame: { seenAt: 100 * M, onUsb: true } }), 119 * M, 'on wall power: as soon as it is due');
+  assert.equal(nextChangeAt({ ...base, lastChangeAt: 90 * M, soon: true, frame }), 130 * M, 'a pinned or new picture');
+  assert.equal(nextChangeAt({ ...base, settings: { checkMinutes: 30, rotateMinutes: 0 }, frame }), null, 'rotation off');
+  assert.equal(nextChangeAt({ ...base, photoCount: 1, frame }), null, 'one picture');
+  assert.equal(nextChangeAt({ ...base, frame: null }), null);
+});
+
+test('state carries the forecast fields, and a refused alert says why', async (t) => {
+  const state = await (await call('GET', '/api/state', { token: OWNER })).json();
+  assert.ok('nextChangeAt' in state && 'batteryDaysLeft' in state);
+  fakeApple(t, 403, '{"reason":"InvalidProviderToken"}');
+  withPushKey();
+  await registerPhone();
+  const result = await (await call('POST', '/api/push/test', { token: OWNER })).json();
+  assert.deepEqual(result, { configured: true, sent: 0, refused: 'InvalidProviderToken' });
 });

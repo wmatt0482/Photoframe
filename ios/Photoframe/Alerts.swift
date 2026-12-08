@@ -66,6 +66,8 @@ extension AppModel {
             let result = try await api.sendTestPush()
             if !result.configured {
                 alertsMessage = "The server is not set up to send alerts yet."
+            } else if let reason = result.refused, (result.sent ?? 0) == 0 {
+                alertsMessage = "Apple refused the alert (\(reason)). Try again in a few minutes."
             } else if (result.sent ?? 0) == 0 {
                 alertsMessage = "The server has no phone to send to. Turn alerts off and on again."
             } else {

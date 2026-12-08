@@ -45,6 +45,7 @@ export async function sendPush(env, now, { title, body }) {
 
   const jwt = await cachedProviderToken(env, now);
   let sent = 0;
+  let refused = null;   // Apple's reason for the last send it turned down
   for (const device of results) {
     const host = device.sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     const res = await fetch(`https://${host}/3/device/${device.token}`, {
@@ -63,10 +64,11 @@ export async function sendPush(env, now, { title, body }) {
     }
     const reason = await res.text();
     console.error(`push failed ${res.status} ${reason.slice(0, 100)}`);
+    refused = (reason.match(/"reason"\s*:\s*"(\w{1,60})"/) ?? [])[1] ?? `HTTP ${res.status}`;
     // The app was deleted or the token belongs to the other environment.
     if (res.status === 410 || /BadDeviceToken|Unregistered/.test(reason)) {
       await env.DB.prepare('DELETE FROM push_devices WHERE token = ?').bind(device.token).run();
     }
   }
-  return { configured: true, sent };
+  return refused ? { configured: true, sent, refused } : { configured: true, sent };
 }

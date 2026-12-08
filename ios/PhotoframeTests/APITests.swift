@@ -69,6 +69,28 @@ final class APITests: XCTestCase {
         XCTAssertNil(charging.chargeTimeText)
     }
 
+    func testForecastAndNextChangeText() throws {
+        let json = #"{"settings":{"orientation":"landscape","flip":false,"order":"shuffle","checkMinutes":30,"rotateMinutes":120},"photos":[],"nextChangeAt":1796750000000,"batteryDaysLeft":13.6}"#
+        var state = try JSONDecoder().decode(LibraryState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.batteryLifeText, "About 14 days until it needs charging")
+        state.batteryDaysLeft = 0.4
+        XCTAssertEqual(state.batteryLifeText, "Needs charging within a day")
+        state.batteryDaysLeft = nil
+        XCTAssertNil(state.batteryLifeText)
+
+        let due = Date(timeIntervalSince1970: 1_796_750_000)
+        XCTAssertEqual(state.nextChangeText(now: due.addingTimeInterval(-30)), "any moment now")
+        XCTAssertEqual(state.nextChangeText(now: due.addingTimeInterval(120)), "any moment now")
+        XCTAssertNil(state.nextChangeText(now: due.addingTimeInterval(3600)), "well overdue: the frame is offline")
+        XCTAssertTrue(state.nextChangeText(now: due.addingTimeInterval(-1200))?.hasPrefix("around ") ?? false)
+        XCTAssertFalse(state.nextChangeText(now: due.addingTimeInterval(-3 * 86_400))?.hasPrefix("around ") ?? true)
+        state.nextChangeAt = nil
+        XCTAssertNil(state.nextChangeText())
+
+        let refused = try JSONDecoder().decode(PushResult.self, from: Data(#"{"configured":true,"sent":0,"refused":"InvalidProviderToken"}"#.utf8))
+        XCTAssertEqual(refused.refused, "InvalidProviderToken")
+    }
+
     func testDecodesBatteryPointAndAlerts() throws {
         let point = try JSONDecoder().decode(BatteryPoint.self, from: Data(#"{"t":1796740000000,"pct":87,"state":"charging"}"#.utf8))
         XCTAssertEqual(point.pct, 87)

@@ -172,8 +172,33 @@ public struct LibraryState: Codable, Equatable, Sendable {
     public var photos: [Photo]
     /// nil from a server older than battery alerts.
     public var alerts: AlertsInfo? = nil
+    /// When the picture should next change, in milliseconds since 1970; nil when it will not.
+    public var nextChangeAt: Double? = nil
+    /// Days until the battery reaches the "plug it in" level; nil when unknown or on wall power.
+    public var batteryDaysLeft: Double? = nil
 
     public var isOwner: Bool { (me?.role ?? .owner) == .owner }
+
+    /// For example "About 14 days until it needs charging".
+    public var batteryLifeText: String? {
+        guard let days = batteryDaysLeft else { return nil }
+        if days < 1 { return "Needs charging within a day" }
+        let whole = Int(days.rounded())
+        return "About \(whole) \(whole == 1 ? "day" : "days") until it needs charging"
+    }
+
+    /// For example "around 3:40 PM" or "Tue around 3:40 PM"; nil when no change is
+    /// coming or the frame is well overdue (it is probably offline).
+    public func nextChangeText(now: Date = Date(), calendar: Calendar = .current) -> String? {
+        guard let ms = nextChangeAt else { return nil }
+        let date = Date(timeIntervalSince1970: ms / 1000)
+        let wait = date.timeIntervalSince(now)
+        if wait < -600 { return nil }
+        if wait < 90 { return "any moment now" }
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if calendar.isDate(date, inSameDayAs: now) { return "around \(time)" }
+        return "\(date.formatted(.dateTime.weekday(.abbreviated))) around \(time)"
+    }
 }
 
 public struct AlertsInfo: Codable, Equatable, Sendable {
@@ -196,6 +221,8 @@ public struct BatteryPoint: Codable, Equatable, Sendable, Identifiable {
 public struct PushResult: Codable, Equatable, Sendable {
     public var configured: Bool
     public var sent: Int?
+    /// Apple's reason when it turned the alert down, for example "InvalidProviderToken".
+    public var refused: String? = nil
 }
 
 public struct UploadedPhoto: Codable, Equatable, Sendable {
