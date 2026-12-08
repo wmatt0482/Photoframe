@@ -31,12 +31,23 @@ public struct FrameStatus: Codable, Equatable, Sendable {
     public var batteryPresent: Bool?
     /// "no", "charging" or "full". Firmware 2 and later.
     public var charging: String?
+    /// The server's estimate while charging; nil until it has seen enough.
+    public var chargeMinutesLeft: Double? = nil
     public var rssi: Double?
     public var firmware: String?
     /// Id of the photo on the panel.
     public var showing: String?
 
     public var seenDate: Date { Date(timeIntervalSince1970: seenAt / 1000) }
+
+    /// For example "About 1 h 20 min until full"; nil unless charging with an estimate.
+    public var chargeTimeText: String? {
+        guard charging == "charging", let left = chargeMinutesLeft, left > 0 else { return nil }
+        let minutes = Int(left.rounded())
+        let hours = minutes / 60, rest = minutes % 60
+        let time = hours == 0 ? "\(minutes) min" : rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+        return "About \(time) until full"
+    }
 }
 
 /// The frame's power state, worked out from its last check-in.
@@ -159,8 +170,32 @@ public struct LibraryState: Codable, Equatable, Sendable {
     public var currentId: String?
     public var nextId: String?
     public var photos: [Photo]
+    /// nil from a server older than battery alerts.
+    public var alerts: AlertsInfo? = nil
 
     public var isOwner: Bool { (me?.role ?? .owner) == .owner }
+}
+
+public struct AlertsInfo: Codable, Equatable, Sendable {
+    /// Whether the server has what it needs to send notifications.
+    public var configured: Bool
+}
+
+/// One reading in the battery history.
+public struct BatteryPoint: Codable, Equatable, Sendable, Identifiable {
+    /// Milliseconds since 1970.
+    public var t: Double
+    public var pct: Double
+    /// "battery", "charging", "full" or "usb".
+    public var state: String
+
+    public var id: Double { t }
+    public var date: Date { Date(timeIntervalSince1970: t / 1000) }
+}
+
+public struct PushResult: Codable, Equatable, Sendable {
+    public var configured: Bool
+    public var sent: Int?
 }
 
 public struct UploadedPhoto: Codable, Equatable, Sendable {

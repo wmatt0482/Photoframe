@@ -124,10 +124,19 @@ function describeFrame(frame) {
 function describePower(frame) {
   const pct = frame.batteryPct !== null && frame.batteryPct >= 0 ? `${Math.round(frame.batteryPct)}%` : null;
   if (frame.batteryPresent === false || !pct) return frame.onUsb ? 'plugged in, no battery' : '';
-  if (frame.charging === 'charging') return `charging, ${pct}`;
+  if (frame.charging === 'charging') {
+    const left = frame.chargeMinutesLeft;
+    return left > 0 ? `charging, ${pct}, about ${formatDuration(left)} to full` : `charging, ${pct}`;
+  }
   if (frame.charging === 'full') return 'fully charged';
   if (frame.onUsb) return `plugged in, battery ${pct}`;
   return `battery ${pct}`;
+}
+
+function formatDuration(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return rest ? `${Math.floor(minutes / 60)} h ${rest} min` : `${Math.floor(minutes / 60)} h`;
 }
 
 function formatAgo(ms) {

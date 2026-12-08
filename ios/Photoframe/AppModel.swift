@@ -10,6 +10,18 @@ final class AppModel {
     var signInMessage: String?
     var errorMessage: String?
 
+    /// Battery readings for the chart in Settings.
+    private(set) var batteryPoints: [BatteryPoint] = []
+    /// "Alert me to plug it in" (see Alerts.swift).
+    var alertsOn = UserDefaults.standard.bool(forKey: AppModel.alertsKey) {
+        didSet { UserDefaults.standard.set(alertsOn, forKey: AppModel.alertsKey) }
+    }
+    var alertsMessage: String?
+    static let alertsKey = "batteryAlerts"
+    static let pushTokenKey = "pushToken"
+    /// So the app delegate can hand over the push token.
+    static weak var current: AppModel?
+
     let pipeline = ImagePipeline()
     private let store: CredentialStore
 
@@ -23,6 +35,12 @@ final class AppModel {
         if let saved = store.load() {
             api = PhotoframeAPI(credentials: saved)
         }
+        AppModel.current = self
+    }
+
+    func loadBattery() async {
+        guard let api, let points = try? await api.batteryHistory() else { return }
+        batteryPoints = points
     }
 
     var isSignedIn: Bool { api != nil }
@@ -41,12 +59,14 @@ final class AppModel {
             try store.save(candidate.credentials)
             api = candidate
             signInMessage = nil
+            resumeAlerts()
         } catch {
             signInMessage = error.localizedDescription
         }
     }
 
     func signOut(message: String? = nil) {
+        forgetPushDevice()
         try? store.forgetPassword()
         api = nil
         state = nil

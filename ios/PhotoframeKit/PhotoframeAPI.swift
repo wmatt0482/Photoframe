@@ -84,6 +84,28 @@ public struct PhotoframeAPI: Sendable {
         _ = try await send(request("POST", "/api/photos/\(photoID)/next"), as: OK.self)
     }
 
+    // MARK: Battery history and alerts
+
+    public func batteryHistory() async throws -> [BatteryPoint] {
+        try await send(request("GET", "/api/battery"), as: BatteryList.self).points
+    }
+
+    /// Tells the server to send battery alerts to this phone.
+    public func registerPush(token: String, sandbox: Bool) async throws -> PushResult {
+        var req = request("POST", "/api/push/devices")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["token": token, "sandbox": sandbox])
+        return try await send(req, as: PushResult.self)
+    }
+
+    public func unregisterPush(token: String) async throws {
+        _ = try await send(request("DELETE", "/api/push/devices/\(token)"), as: OK.self)
+    }
+
+    public func sendTestPush() async throws -> PushResult {
+        try await send(request("POST", "/api/push/test"), as: PushResult.self)
+    }
+
     // MARK: People (owner only; a person gets a 403)
 
     public func people() async throws -> [Person] {
@@ -117,6 +139,7 @@ public struct PhotoframeAPI: Sendable {
     // MARK: -
 
     private struct OK: Decodable {}
+    private struct BatteryList: Decodable { var points: [BatteryPoint] }
     private struct PeopleList: Decodable { var people: [Person] }
     private struct PersonBody: Decodable { var person: Person }
     private struct ErrorBody: Decodable { var error: String? }

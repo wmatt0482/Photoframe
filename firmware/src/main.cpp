@@ -20,12 +20,12 @@
 #include "config.h"
 #include "epd.h"
 
-#define FW_VERSION "2"
+#define FW_VERSION "3"
 
 static const uint32_t kWifiTimeoutMs   = 20000;
 static const uint32_t kHttpTimeoutMs   = 20000;
 static const uint32_t kDefaultSleepSec = 30 * 60;
-static const uint32_t kMinSleepSec     = 5 * 60;
+static const uint32_t kMinSleepSec     = 30;   // the server asks for this on wall power
 static const uint32_t kMaxSleepSec     = 24 * 60 * 60;
 static const uint32_t kRetryBaseSec    = 15 * 60;
 static const uint32_t kRetryMaxSec     = 6 * 60 * 60;

@@ -19,11 +19,19 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if let frame = model.state?.frame {
                             BatteryBadge(state: BatteryState(frame))
+                            if let time = frame.chargeTimeText {
+                                Text(time)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("frame-charge-time")
+                            }
                         }
-                        Text(FrameDescription.summary(model.state?.frame))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("frame-status")
+                        TimelineView(.periodic(from: .now, by: 15)) { _ in
+                            Text(FrameDescription.summary(model.state?.frame))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("frame-status")
+                        }
                     }
 
                     if let error = model.errorMessage {
@@ -80,7 +88,13 @@ struct LibraryView: View {
                 }
             }
             .refreshable { await model.refresh() }
-            .task { await model.refresh() }
+            .task {
+                // On wall power the frame checks in every 30 seconds; keep up with it.
+                while !Task.isCancelled {
+                    await model.refresh()
+                    try? await Task.sleep(for: .seconds(30))
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 // Pick up check-ins and other people's uploads, like the web page does.
                 if phase == .active { Task { await model.refresh() } }
@@ -201,11 +215,16 @@ struct BatteryBadge: View {
     let state: BatteryState
 
     var body: some View {
-        Label(state.text, systemImage: state.symbol)
-            .font(.subheadline.weight(.semibold))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(tint)
-            .accessibilityIdentifier("frame-battery")
+        // Not a Label: inside a Form row a Label is laid out as a list label,
+        // which left a tall empty row in Settings.
+        HStack(spacing: 6) {
+            Image(systemName: state.symbol).symbolRenderingMode(.hierarchical)
+            Text(state.text)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(tint)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("frame-battery")
     }
 
     private var tint: Color {

@@ -256,3 +256,172 @@ test('without CF-Connecting-IP (local dev) requests share one bucket', async () 
   assert.equal((await call('GET', '/api/state', { token: OWNER, ip: null })).status, 429);
   assert.equal((await call('GET', '/api/state', { token: OWNER, ip: '192.0.2.1' })).status, 200);
 });
+
+test('on wall power the frame is told to come back in 30 seconds', async () => {
+  const wall = await call('GET', '/api/frame/next?usb=1&bat=0&chg=0&pct=-1', { token: FRAME });
+  assert.equal(wall.headers.get('x-sleep-seconds'), '30');
+  const battery = await call('GET', '/api/frame/next?usb=0&bat=1&chg=0&pct=80', { token: FRAME });
+  assert.equal(battery.headers.get('x-sleep-seconds'), '1800');
+});
+
+test('estimates the time to a full charge from how fast the percentage rises', async () => {
+  const status = () => JSON.parse(env.DB.db.prepare("SELECT v FROM kv WHERE k = 'frame_status'").get().v);
+  const checkIn = (pct, chg = 1) => call('GET', `/api/frame/next?usb=1&bat=1&chg=${chg}&pct=${pct}`, { token: FRAME });
+  // Pretend the charge so far took `minutes`.
+  const age = (minutes) => {
+    const s = status();
+    s.chargeSince.at -= minutes * 60000;
+    env.DB.db.prepare("UPDATE kv SET v = ? WHERE k = 'frame_status'").run(JSON.stringify(s));
+  };
+
+  await checkIn(40);
+  assert.equal(status().chargeMinutesLeft, null, 'no estimate on the first reading');
+  assert.equal(status().chargeSince.pct, 40);
+
+  age(30);
+  await checkIn(41);
+  assert.equal(status().chargeMinutesLeft, null, 'one percent is too little to go on');
+
+  await checkIn(50);   // 10% in 30 minutes: 3 minutes a percent, 50% to go
+  assert.equal(status().chargeMinutesLeft, 150);
+
+  await checkIn(100, 2);
+  assert.equal(status().chargeMinutesLeft, null);
+  assert.equal(status().chargeSince, null);
+
+  await checkIn(60);
+  age(30);
+  await checkIn(55);   // dropped: unplugged in between, so start again
+  assert.equal(status().chargeSince.pct, 55);
+  assert.equal(status().chargeMinutesLeft, null);
+});
+
+// ------------------------------------------------- battery history and alerts
+
+import { generateKeyPairSync } from 'node:crypto';
+
+const kv = (key) => {
+  const row = env.DB.db.prepare('SELECT v FROM kv WHERE k = ?').get(key);
+  return row ? JSON.parse(row.v) : undefined;
+};
+const frameCheckIn = (query) => call('GET', `/api/frame/next?${query}`, { token: FRAME });
+
+test('battery history logs changes, not every check-in', async () => {
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=80&mv=4000');
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=80&mv=4000');   // same reading, seconds later: skipped
+  await new Promise((r) => setTimeout(r, 2));
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=79&mv=3990');
+  await new Promise((r) => setTimeout(r, 2));
+  await frameCheckIn('usb=1&bat=1&chg=1&pct=79&mv=4050');   // plugged in: state changed
+  await frameCheckIn('usb=1&bat=0&chg=0&pct=-1');           // no battery: nothing to log
+  const { points } = await (await call('GET', '/api/battery', { token: OWNER })).json();
+  assert.deepEqual(points.map((p) => [p.pct, p.state]), [[80, 'battery'], [79, 'battery'], [79, 'charging']]);
+});
+
+// Stands in for Apple: records what the Worker sends.
+function fakeApple(t, status = 200, reason = '') {
+  const sent = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return new Response(reason, { status });
+  };
+  t.after(() => { globalThis.fetch = real; });
+  return sent;
+}
+
+function withPushKey() {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  Object.assign(env, {
+    APNS_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    APNS_KEY_ID: 'TESTKEY123', APNS_TEAM_ID: 'TEAM123456', APNS_TOPIC: 'com.example.frame',
+  });
+}
+const TOKEN = 'ab'.repeat(32);
+const registerPhone = (sandbox = true) =>
+  call('POST', '/api/push/devices', { token: OWNER, body: { token: TOKEN, sandbox } });
+
+test('a low battery sends one alert, and another only after a charge', async (t) => {
+  const sent = fakeApple(t);
+  withPushKey();
+  assert.equal((await registerPhone()).status, 200);
+
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=40');
+  assert.equal(sent.length, 0);
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=15');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, `https://api.sandbox.push.apple.com/3/device/${TOKEN}`);
+  assert.equal(sent[0].headers['apns-topic'], 'com.example.frame');
+  assert.match(sent[0].headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+  assert.equal(sent[0].body.aps.alert.title, 'Photoframe battery is low');
+  assert.match(sent[0].body.aps.alert.body, /15%.*Plug the frame in/);
+
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=12');
+  assert.equal(sent.length, 1, 'no repeat while it stays low');
+  await frameCheckIn('usb=1&bat=1&chg=1&pct=13');
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=90');
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=14');
+  assert.equal(sent.length, 2, 'alerts again after a charge');
+});
+
+test('no push key or no phone: nothing is sent and the frame is still served', async (t) => {
+  const sent = fakeApple(t);
+  assert.equal((await frameCheckIn('usb=0&bat=1&chg=0&pct=5')).headers.get('x-sleep-seconds'), '1800');
+  assert.equal(sent.length, 0);
+  assert.equal((await (await call('GET', '/api/state', { token: OWNER })).json()).alerts.configured, false);
+  withPushKey();
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=5');
+  assert.equal(sent.length, 0);
+  // Turning alerts on while it is already low still tells you.
+  await registerPhone(false);
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=5');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].url, /^https:\/\/api\.push\.apple\.com\//);
+});
+
+test('offline for three days after a low battery sends one alert', async (t) => {
+  const sent = fakeApple(t);
+  withPushKey();
+  await registerPhone();
+  const tick = async (daysLater) => {
+    const waits = [];
+    await worker.scheduled({}, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  };
+  const backdate = (days) => {
+    const s = kv('frame_status');
+    s.seenAt -= days * 24 * 60 * 60 * 1000;
+    env.DB.db.prepare("UPDATE kv SET v = ? WHERE k = 'frame_status'").run(JSON.stringify(s));
+  };
+
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=60');
+  backdate(5);
+  await tick();
+  assert.equal(sent.length, 0, 'offline with a healthy battery is not this alert');
+
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=18');
+  backdate(2);
+  await tick();
+  assert.equal(sent.length, 0, 'two days is too soon');
+  backdate(1.5);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.aps.alert.title, 'Photoframe is offline');
+  assert.match(sent[0].body.aps.alert.body, /3 days.*18%/);
+  await tick();
+  assert.equal(sent.length, 1, 'only once');
+
+  await frameCheckIn('usb=0&bat=1&chg=0&pct=18');   // it came back: armed again
+  backdate(4);
+  await tick();
+  assert.equal(sent.length, 2);
+});
+
+test('a token Apple rejects is forgotten', async (t) => {
+  fakeApple(t, 410, '{"reason":"Unregistered"}');
+  withPushKey();
+  await registerPhone();
+  const result = await (await call('POST', '/api/push/test', { token: OWNER })).json();
+  assert.deepEqual(result, { configured: true, sent: 0 });
+  assert.equal(env.DB.db.prepare('SELECT COUNT(*) AS n FROM push_devices').get().n, 0);
+});

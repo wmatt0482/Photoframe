@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct SettingsView: View {
@@ -21,6 +22,7 @@ struct SettingsView: View {
             Form {
                 if let binding = Binding($draft) {
                     frameSection
+                    batterySection
                     pictureSection(binding)
                     scheduleSection(binding)
                 }
@@ -52,14 +54,24 @@ struct SettingsView: View {
                 }
             }
             .onAppear { draft = model.state?.settings }
+            .task { await model.loadBattery() }
         }
     }
 
     @ViewBuilder private var frameSection: some View {
         Section("Frame") {
             if let frame = model.state?.frame {
-                LabeledContent("Last check-in", value: FrameDescription.ago(frame.seenDate))
-                LabeledContent("Power") { BatteryBadge(state: BatteryState(frame)) }
+                TimelineView(.periodic(from: .now, by: 15)) { _ in
+                    LabeledContent("Last check-in", value: FrameDescription.ago(frame.seenDate))
+                }
+                HStack {
+                    Text("Power")
+                    Spacer()
+                    BatteryBadge(state: BatteryState(frame))
+                }
+                if let time = frame.chargeTimeText {
+                    LabeledContent("Charge time", value: time)
+                }
                 if let mv = frame.batteryMv, mv > 0 {
                     LabeledContent("Battery voltage", value: String(format: "%.2f V", mv / 1000))
                 }
@@ -72,6 +84,34 @@ struct SettingsView: View {
             } else {
                 Text("The frame has not checked in yet.").foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder private var batterySection: some View {
+        Section {
+            if model.batteryPoints.count >= 2 {
+                BatteryChart(points: model.batteryPoints)
+                    .frame(height: 150)
+                    .padding(.vertical, 6)
+                    .accessibilityIdentifier("battery-chart")
+            } else {
+                Text("The chart fills in as the frame checks in.")
+                    .foregroundStyle(.secondary)
+            }
+            Toggle("Alert me to plug it in", isOn: Binding(
+                get: { model.alertsOn },
+                set: { on in Task { await model.setAlerts(on) } }))
+                .accessibilityIdentifier("battery-alerts")
+            if model.alertsOn {
+                Button("Send a Test Alert") { Task { await model.sendTestAlert() } }
+            }
+            if let message = model.alertsMessage {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Battery, last 7 days")
+        } footer: {
+            Text("An alert comes when the battery drops to 15%, and another if the frame then stays offline for 3 days.")
         }
     }
 
@@ -127,5 +167,28 @@ struct SettingsView: View {
             }
             saving = false
         }
+    }
+}
+
+/// Battery level over the last week. Green while on power, grey on battery.
+struct BatteryChart: View {
+    let points: [BatteryPoint]
+
+    var body: some View {
+        let now = Date()
+        Chart(points) { point in
+            AreaMark(x: .value("Time", point.date), y: .value("Battery", point.pct))
+                .foregroundStyle(.green.opacity(0.15))
+            LineMark(x: .value("Time", point.date), y: .value("Battery", point.pct))
+                .foregroundStyle(.green)
+        }
+        .chartYScale(domain: 0...100)
+        .chartYAxis {
+            AxisMarks(values: [0, 50, 100]) { value in
+                AxisGridLine()
+                AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%") }
+            }
+        }
+        .chartXScale(domain: now.addingTimeInterval(-7 * 24 * 3600)...now)
     }
 }

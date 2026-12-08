@@ -56,5 +56,25 @@ final class APITests: XCTestCase {
         XCTAssertTrue(low.isLow)
         XCTAssertEqual(low.text, "Battery low, 9%")
         XCTAssertEqual(BatteryState(frame(pct: 62, usb: true, present: true, charging: "charging")).text, "Charging, 62%")
+
+        var charging = frame(pct: 62, usb: true, present: true, charging: "charging")
+        XCTAssertNil(charging.chargeTimeText)
+        charging.chargeMinutesLeft = 45
+        XCTAssertEqual(charging.chargeTimeText, "About 45 min until full")
+        charging.chargeMinutesLeft = 80
+        XCTAssertEqual(charging.chargeTimeText, "About 1 h 20 min until full")
+        charging.chargeMinutesLeft = 120
+        XCTAssertEqual(charging.chargeTimeText, "About 2 h until full")
+        charging.charging = "full"
+        XCTAssertNil(charging.chargeTimeText)
+    }
+
+    func testDecodesBatteryPointAndAlerts() throws {
+        let point = try JSONDecoder().decode(BatteryPoint.self, from: Data(#"{"t":1796740000000,"pct":87,"state":"charging"}"#.utf8))
+        XCTAssertEqual(point.pct, 87)
+        XCTAssertEqual(point.date.timeIntervalSince1970, 1_796_740_000)
+        let result = try JSONDecoder().decode(PushResult.self, from: Data(#"{"configured":false}"#.utf8))
+        XCTAssertFalse(result.configured)
+        XCTAssertNil(result.sent)
     }
 }

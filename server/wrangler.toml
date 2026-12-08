@@ -19,3 +19,14 @@ migrations_dir = "migrations"
 # Secrets (set with `npx wrangler secret put <NAME>`, never committed):
 #   UPLOAD_PASSWORD  what you type into the web app
 #   FRAME_TOKEN      what the frame's firmware sends
+#   APNS_KEY         text of the Apple push key (.p8), for battery alerts
+#   APNS_KEY_ID      that key's id
+# Without the two APNS secrets the server simply sends no alerts.
+
+[vars]
+APNS_TEAM_ID = "KA89MUNABZ"
+APNS_TOPIC = "com.matthuber.photoframe"
+
+# Looks for a frame that went quiet with a low battery.
+[triggers]
+crons = ["0 */6 * * *"]

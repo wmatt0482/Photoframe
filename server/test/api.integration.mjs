@@ -121,7 +121,8 @@ try {
   });
 
   await step('records the charging state from newer firmware', async () => {
-    await next(have, '&usb=1&bat=1&chg=1');
+    const wall = await next(have, '&usb=1&bat=1&chg=1');
+    assert.equal(Number(wall.headers.get('x-sleep-seconds')), 30);
     let s = await state();
     assert.equal(s.frame.batteryPresent, true);
     assert.equal(s.frame.charging, 'charging');

@@ -3,6 +3,7 @@
 // build step bundles from ./public into assets.generated.js.
 
 import { FRAME_BYTES, isValidFrame } from '../public/epd.js';
+import { pushConfigured, sendPush } from './push.js';
 import { ASSETS } from './assets.generated.js';
 
 const MAX_PHOTOS = 500;
@@ -10,6 +11,17 @@ const MAX_PREVIEW_BYTES = 400_000;
 const MAX_CAPTION = 200;
 const MIN_SLEEP_S = 5 * 60;
 const MAX_SLEEP_S = 24 * 60 * 60;
+// On wall power there is no battery to save, so the frame checks in this often.
+const WALL_SLEEP_S = 30;
+
+// Battery history: a row when something changes, or this often.
+const LOG_EVERY_MS = 10 * 60 * 1000;
+const LOG_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+// "Plug it in" alerts.
+const LOW_PCT = 15;               // alert at or below this, on battery
+const LOW_CLEAR_PCT = 25;         // ready to alert again once back above this
+const OFFLINE_LOW_PCT = 20;       // "was low" for the offline alert
+const OFFLINE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 
 // Invite codes: 12 characters from an alphabet without look-alikes (no 0/O,
 // 1/I/L, U), shown as XXXX-XXXX-XXXX. That is about 59 bits, far beyond what
@@ -46,6 +58,11 @@ export default {
       return json({ error: 'internal error' }, 500);
     }
   },
+
+  // Cron trigger: the frame cannot report that it has gone silent, so look.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(checkOffline(env, Date.now()));
+  },
 };
 
 async function route(request, env) {
@@ -72,6 +89,16 @@ async function route(request, env) {
 
   if (pathname === '/api/state' && method === 'GET') return json(await getState(env, who));
   if (pathname === '/api/settings' && method === 'PUT') return putSettings(env, request);
+  if (pathname === '/api/battery' && method === 'GET') return json(await batteryHistory(env, url.searchParams));
+  if (pathname === '/api/push/devices' && method === 'POST') return registerPushDevice(env, request);
+  const pushDevice = pathname.match(/^\/api\/push\/devices\/([0-9a-f]{64,200})$/);
+  if (pushDevice && method === 'DELETE') {
+    await env.DB.prepare('DELETE FROM push_devices WHERE token = ?').bind(pushDevice[1]).run();
+    return json({});
+  }
+  if (pathname === '/api/push/test' && method === 'POST') {
+    return json(await sendPush(env, Date.now(), { title: 'Photoframe', body: 'Battery alerts are working.' }));
+  }
   if (pathname === '/api/photos' && method === 'POST') return postPhoto(env, request, who);
 
   // People and their invite codes: the owner only.
@@ -119,6 +146,8 @@ async function getState(env, who) {
   return {
     // Who is signed in, so the clients know whether to offer "People".
     me: { role: who.role, name: who.name },
+    // Whether this server can send battery alerts at all.
+    alerts: { configured: pushConfigured(env) },
     settings,
     frame: frame ?? null,
     currentId: currentId ?? null,
@@ -289,7 +318,16 @@ async function frameNext(env, params) {
   const have = /^[0-9a-f]{32}$/.test(params.get('have') ?? '') ? params.get('have') : null;
   const advance = params.get('advance') === '1';
   const settings = await getSettings(env);
-  const sleepSeconds = clamp(settings.checkMinutes * 60, MIN_SLEEP_S, MAX_SLEEP_S);
+  const onUsb = params.get('usb') === '1';
+  const sleepSeconds = onUsb ? WALL_SLEEP_S : clamp(settings.checkMinutes * 60, MIN_SLEEP_S, MAX_SLEEP_S);
+  const batteryPct = numberOrNull(params.get('pct'));
+  const charging = { 0: 'no', 1: 'charging', 2: 'full' }[params.get('chg')] ?? null;
+  const previous = await kvGet(env, 'frame_status');
+  const charge = chargeProgress(previous, now, charging, batteryPct);
+  const hasBattery = params.get('bat') !== '0' && batteryPct !== null && batteryPct >= 0;
+  const powerState = charging === 'charging' ? 'charging' : charging === 'full' ? 'full' : onUsb ? 'usb' : 'battery';
+  const last = previous?.logged;
+  const log = hasBattery && (!last || last.pct !== batteryPct || last.state !== powerState || now - last.at >= LOG_EVERY_MS);
 
   const lastChangeAt = (await kvGet(env, 'last_change_at')) ?? 0;
   const chosen = await chooseNext(env, { have, advance, settings, now, lastChangeAt });
@@ -297,15 +335,34 @@ async function frameNext(env, params) {
   await kvPut(env, 'frame_status', {
     seenAt: now,
     batteryMv: numberOrNull(params.get('mv')),
-    batteryPct: numberOrNull(params.get('pct')),
-    onUsb: params.get('usb') === '1',
+    batteryPct,
+    onUsb,
     // Firmware 2 and later; null from older firmware.
     batteryPresent: params.has('bat') ? params.get('bat') === '1' : null,
-    charging: { 0: 'no', 1: 'charging', 2: 'full' }[params.get('chg')] ?? null,
+    charging,
+    // Where this charge started, and the estimate worked out from it.
+    chargeSince: charge.since,
+    chargeMinutesLeft: charge.minutesLeft,
+    // The last reading written to the history.
+    logged: log ? { at: now, pct: batteryPct, state: powerState } : last ?? null,
     rssi: numberOrNull(params.get('rssi')),
     firmware: (params.get('fw') ?? '').slice(0, 16),
     showing: chosen ? chosen.id : have,
   });
+
+  // Neither the history nor an alert may ever stop the frame getting its picture.
+  try {
+    if (log) {
+      await env.DB.batch([
+        env.DB.prepare('INSERT OR REPLACE INTO battery_log (t, pct, mv, state) VALUES (?, ?, ?, ?)')
+          .bind(now, Math.round(batteryPct), numberOrNull(params.get('mv')), powerState),
+        env.DB.prepare('DELETE FROM battery_log WHERE t < ?').bind(now - LOG_KEEP_MS),
+      ]);
+    }
+    await lowBatteryAlert(env, now, { hasBattery, onUsb, batteryPct });
+  } catch (err) {
+    console.error(err);
+  }
 
   const headers = { 'X-Sleep-Seconds': String(sleepSeconds), 'Cache-Control': 'no-store' };
 
@@ -503,6 +560,76 @@ async function safeEqual(a, b) {
 
 async function getSettings(env) {
   return { ...DEFAULT_SETTINGS, ...((await kvGet(env, 'settings')) ?? {}) };
+}
+
+// ---------------------------------------------------- battery history, alerts
+
+async function batteryHistory(env, params) {
+  const days = clamp(Number(params.get('days')) || 7, 1, 30);
+  const { results } = await env.DB.prepare('SELECT t, pct, state FROM battery_log WHERE t >= ? ORDER BY t')
+    .bind(Date.now() - days * 24 * 60 * 60 * 1000).all();
+  return { days, points: results };
+}
+
+async function registerPushDevice(env, request) {
+  const body = await request.json().catch(() => null);
+  if (!body || !/^[0-9a-f]{64,200}$/.test(body.token ?? '')) throw new HttpError(400, 'bad token');
+  await env.DB.prepare(
+    'INSERT INTO push_devices (token, sandbox, created_at) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET sandbox = excluded.sandbox',
+  ).bind(body.token, body.sandbox ? 1 : 0, Date.now()).run();
+  return json({ configured: pushConfigured(env) });
+}
+
+// One alert each time the battery runs low; armed again after a charge.
+// A check-in also means the frame is not offline, so that alert is re-armed.
+async function lowBatteryAlert(env, now, { hasBattery, onUsb, batteryPct }) {
+  const state = (await kvGet(env, 'alert_state')) ?? {};
+  const next = { lowSent: Boolean(state.lowSent), offlineSent: false };
+  if (hasBattery && !onUsb && batteryPct <= LOW_PCT) {
+    if (!next.lowSent) {
+      const { sent } = await sendPush(env, now, {
+        title: 'Photoframe battery is low',
+        body: `The battery is at ${Math.round(batteryPct)}%. Plug the frame in.`,
+      });
+      // Not marked as sent if no phone got it, so turning alerts on later still tells you.
+      next.lowSent = sent > 0;
+    }
+  } else if (onUsb || !hasBattery || batteryPct >= LOW_CLEAR_PCT) {
+    next.lowSent = false;
+  }
+  if (next.lowSent !== Boolean(state.lowSent) || state.offlineSent) await kvPut(env, 'alert_state', next);
+}
+
+// Run on a timer: the frame went quiet with a low battery and has stayed quiet.
+async function checkOffline(env, now) {
+  const frame = await kvGet(env, 'frame_status');
+  if (!frame || frame.batteryPresent === false || frame.onUsb) return;
+  if (frame.batteryPct === null || frame.batteryPct < 0 || frame.batteryPct > OFFLINE_LOW_PCT) return;
+  if (now - frame.seenAt < OFFLINE_AFTER_MS) return;
+  const state = (await kvGet(env, 'alert_state')) ?? {};
+  if (state.offlineSent) return;
+  const days = Math.floor((now - frame.seenAt) / (24 * 60 * 60 * 1000));
+  const { sent } = await sendPush(env, now, {
+    title: 'Photoframe is offline',
+    body: `No check-in for ${days} days, and the battery was at ${Math.round(frame.batteryPct)}% the last time. Plug the frame in.`,
+  });
+  if (sent > 0) await kvPut(env, 'alert_state', { ...state, offlineSent: true });
+}
+
+// Estimates the time to a full battery from how fast the percentage has risen
+// since this charge began. `since` is carried from one check-in to the next.
+// A lithium cell slows down near the top, so this runs a little optimistic.
+function chargeProgress(previous, now, charging, pct) {
+  if (charging !== 'charging' || pct === null || pct < 0 || pct >= 100) return { since: null, minutesLeft: null };
+  const since = previous?.chargeSince;
+  const continues = since && previous.charging === 'charging' && pct >= since.pct
+    && now - previous.seenAt < 30 * 60 * 1000;
+  if (!continues) return { since: { at: now, pct }, minutesLeft: null };
+  const gained = pct - since.pct;
+  const minutes = (now - since.at) / 60000;
+  // Too little movement gives a wild answer.
+  if (gained < 2 || minutes < 2) return { since, minutesLeft: null };
+  return { since, minutesLeft: Math.round(((100 - pct) * minutes) / gained) };
 }
 
 async function kvGet(env, key) {
